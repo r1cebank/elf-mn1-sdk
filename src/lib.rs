@@ -4,6 +4,7 @@
 
 /// Decode calibration, transform sensor coordinates and prepare optics parameters.
 pub mod calibration;
+pub mod commands;
 /// Blocking request and response API over a custom byte transport.
 pub mod device;
 /// Frame encoding, stream decoding and notification layouts.

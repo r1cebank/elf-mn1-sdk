@@ -91,6 +91,25 @@ fn identify<T: Transport>(port: T) -> io::Result<String> {
 
 Implement deadline-aware reads and complete writes. Use a separate link for each CDC channel. Commands block for up to two seconds per exchange. A timeout on a write may mean the display applied it before the response was lost. Read back the current state before retrying.
 
+## Explore the command catalog
+
+The SDK catalogs 76 request forms across 46 items, including controls from related Sony host paths. The table records argument sizes and ranges, source, measured reply length and hardware evidence. The offline example prints all commands or filters by hexadecimal item.
+
+```sh
+cargo run --example commands
+cargo run --example commands -- 29
+```
+
+```rust
+use elf_mn1_sdk::commands::{lookup, Evidence};
+
+let brightness = lookup(0x0f, 0).unwrap();
+assert_eq!(brightness.reply_len, Some(1));
+assert_eq!(lookup(0x29, 0).unwrap().evidence, Evidence::Silent);
+```
+
+See `commands::COMMANDS` in the API documentation for the complete table. Metadata does not send requests. Of the 40 reads, 14 replied and 26 were silent on the tested firmware. Four writes were acknowledged. The other 32 writes are recorded as host evidence, including factory reset and boot controls. Two asynchronous event types are modeled separately by `Notification`.
+
 ## Developer reference
 
 - `device::Link` provides typed commands and raw notifications. Brightness and audio writes accept 0–30 and verify readback. `show_application_video` changes the panel input.

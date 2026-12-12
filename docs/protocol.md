@@ -34,7 +34,15 @@ The tracking status request is `59 07 01 00 30 00 01 ff 38`. The idle reply is `
 
 ## Command reference
 
-Read action 00 uses argument ff except calibration. All 14 getters below answered on the tested display.
+The SDK's commands module indexes each request by (item, action). Its COMMANDS table and offline commands example include all 76 forms identified across Windows 3.0.0.10220 and iOS 3.0.0.11040. The Windows runtime and OpenXR server had 72 forms, iOS had 23, and 19 overlapped. Co labels refer to a related device family. The evidence column describes the tested panel, independent of the host's encoder.
+
+- Replied means a matching success frame arrived. Measured reply sizes include the payload only.
+- Silent means zero bytes in the two-second windows. Tests compared idle and active tracking and used 00 and ff for most items. The RGB selectors stayed within 00–02 for red, green and blue.
+- HostOnly means there was no confirmed reply in the hardware survey. Treat these as reference data. The catalog includes persistent settings and resets. Their effects on this model are unverified.
+
+The same item can have different functions by action or model. Read 17 returns logging data on this unit, while write 17 appears in a related model's color-space code. Both 59 and 5a read prefixes produced the same 5a logging reply. Item 2c is described by the host as seven bytes with a terminator added locally. Its meaning is unknown. The logo support check in the Windows runtime compares a key locally, so it cannot establish firmware support.
+
+The Link API uses argument ff for these reads except calibration and the special logging frame. All 14 getters below answered on the tested display.
 
 | Item | Link method | Reply or interpretation |
 |---|---|---|
@@ -52,6 +60,8 @@ Read action 00 uses argument ff except calibration. All 14 getters below answere
 | 3b | boot_mode_raw | One byte. Meaning unknown |
 | 3d | calibration | Five 128-byte pages. Wire selectors 0000, 0080, 0100, 0180, 0200 |
 | 40 | panel_mode | One byte. Application video observed as 00 |
+
+The Windows calibration builder uses little-endian offsets. In addition to the SDK selectors above, 8000, 0001, 8001 and 0002 matched the corresponding pages on this unit. The Windows startup path reads offsets 0x80, 0x180, 0x200 and 0x100 after starting tracking. Neither 29 nor 2c answered after this sequence, immediately after tracking stop or following automatic expiry.
 
 Camera start (20) and stop (2f) use action 01, argument ff and acknowledgement ff. Brightness (0f) and volume (1b) writes use a single level byte and acknowledge ff. Readback can lag by about 100 ms. The SDK retries the read only. The source-selection command (40, argument 00) follows host evidence and changes the active input.
 
