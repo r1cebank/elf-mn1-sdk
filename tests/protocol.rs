@@ -244,7 +244,7 @@ fn reassembles_calibration_pages_in_request_order() {
             .map(|(i, tx)| (wire(tx), reply(0x3d, &[i as u8; 128]))),
     );
     let raw = Link::new(backend).calibration().unwrap();
-    for (i, page) in raw.chunks_exact(128).enumerate() {
+    for (i, page) in raw.as_chunks::<128>().0.iter().enumerate() {
         assert_eq!(page, &[i as u8; 128]);
     }
 }
@@ -391,7 +391,12 @@ fn synthetic_calibration() -> Calibration {
     let matrix = [
         -1f32, 0., 0., 2., 0., -1., 0., 7., 0., 0., 1., 3., 0., 0., 0., 1.,
     ];
-    for (chunk, v) in bytes[0x100..0x140].chunks_exact_mut(4).zip(matrix) {
+    for (chunk, v) in bytes[0x100..0x140]
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(matrix)
+    {
         chunk.copy_from_slice(&v.to_le_bytes());
     }
     Calibration::parse(&bytes).unwrap()

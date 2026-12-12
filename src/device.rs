@@ -271,9 +271,9 @@ impl<T: Transport> Link<T> {
     /// Read all five factory calibration pages in offset order.
     pub fn calibration(&mut self) -> io::Result<[u8; CALIBRATION_SIZE]> {
         let mut result = [0; CALIBRATION_SIZE];
-        for (index, page) in result.chunks_exact_mut(128).enumerate() {
+        for (index, page) in result.as_chunks_mut::<128>().0.iter_mut().enumerate() {
             let offset = (index as u16 * 128).to_be_bytes();
-            page.copy_from_slice(&self.read_item::<128>(0x3d, &offset)?);
+            *page = self.read_item(0x3d, &offset)?;
         }
         Ok(result)
     }
