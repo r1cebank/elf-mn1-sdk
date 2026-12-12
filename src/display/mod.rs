@@ -140,12 +140,25 @@ impl StereoFrame {
         let p = cal.interleave_parameters(false, head, temperature_c)?;
         // Model effective lattice expansion relative to the factory reference.
         // The expansion rate and phase origin are empirical, not firmware specifications.
-        let expansion = 1. + 7e-6 * (temperature_c - p.reference_temperature);
-        let origin = p.offset_average - 0.5 * p.lens_count as f32;
+        let expansion = 1. + 7.0743e-6 * (temperature_c - p.reference_temperature);
+        // The offset and the ten residuals use the same phase-bin unit.
+        let step = 1. / p.lens_count as f32;
+        let mut rows = [0.; 12];
+        for (value, correction) in rows.iter_mut().zip(p.vertical_map) {
+            *value = correction * step;
+        }
         let optics = Optics([
             [head[0], head[1], head[2], p.distance],
             [p.pitch[0], p.pitch[1], p.squared_index, 1. / p.slant],
-            [1. / (p.nx * expansion), origin / p.nx, 0.12 / p.nx, 0.],
+            [
+                1. / (p.nx * expansion),
+                0.25 - p.offset_average * step,
+                0.5 * step,
+                (1. - p.crosstalk_alpha) / p.crosstalk_alpha,
+            ],
+            rows[0..4].try_into().unwrap(),
+            rows[4..8].try_into().unwrap(),
+            rows[8..12].try_into().unwrap(),
         ]);
         if p.distance <= 0. || expansion <= 0. || !optics.0.iter().flatten().all(|v| v.is_finite())
         {
@@ -183,38 +196,129 @@ impl StereoFrame {
     }
 }
 
-/// Three padded vectors, shared by the CPU reference and GPU compositors.
+/// Six padded vectors, shared by the CPU reference and GPU compositors.
 #[derive(Clone, Copy, Debug)]
-pub struct Optics([[f32; 4]; 3]);
+pub struct Optics([[f32; 4]; 6]);
 
 impl Optics {
     /// Head xyz and lens separation, pitches and squared index and reciprocal slant,
-    /// then spatial frequency, phase origin in cycles, edge half-width and padding.
-    pub fn uniforms(&self) -> [[f32; 4]; 3] {
+    /// then spatial frequency, phase origin in cycles, edge half-width and leakage gain.
+    /// Last three vectors contain ten vertical offsets in cycles followed by
+    /// guard width in cycles and one reserved zero.
+    pub fn uniforms(&self) -> [[f32; 4]; 6] {
         self.0
     }
 
-    /// Reference left-eye fractions for RGB at a physical 4K pixel, top left origin.
+    /// Attenuate eye-specific contrast near ambiguous optical boundaries.
+    /// Width is measured in lens cycles (0..=0.1). Zero disables the guard.
+    /// This can dim high-disparity edges. Shared content stays unchanged.
+    pub fn with_guard(mut self, width: f32) -> io::Result<Self> {
+        validate_guard(width)?;
+        self.0[5][2] = width;
+        Ok(self)
+    }
+    /// Reference left-eye fractions before optional guard attenuation for RGB at a physical 4K pixel, top left origin.
     /// Outside the portrait aperture the compositor emits opaque black.
     pub fn weights(&self, x: u32, y: u32) -> Option<[f32; 3]> {
+        let edge = self.0[2][2];
+        self.boundaries(x, y)
+            .map(|b| b.map(|d| (0.5 + d / (2. * edge)).clamp(0., 1.)))
+    }
+
+    fn boundaries(&self, x: u32, y: u32) -> Option<[f32; 3]> {
         if !(LEFT..LEFT + PORTRAIT[0]).contains(&x) || y >= OUTPUT[1] {
             return None;
         }
         let [
             [hx, hy, hz, gap],
             [px, py, n2, slope],
-            [frequency, origin, edge, _],
+            [frequency, origin, _, _],
+            ..,
         ] = self.0;
-        let row = y as f32 + 0.5 - OUTPUT[1] as f32 * 0.5;
-        let dy = row * py + hy;
-        Some([1., 0., -1.].map(|channel| {
-            let slot = (x as f32 + 0.5 - OUTPUT[0] as f32 * 0.5) * 3. + channel;
-            let dx = slot * px - hx;
-            let bend = gap / (n2 * hz * hz + (n2 - 1.) * (dx * dx + dy * dy)).sqrt();
-            let lattice = slot - row * slope - bend * (dx / px - dy * slope / py);
-            let cycle = lattice * frequency - origin;
+        let sample = (y as f32 / 216. - 0.5).clamp(0., 9.);
+        let i = sample as usize;
+        let rows = self.0[3..].as_flattened();
+        let offset = origin + rows[i] + sample.fract() * (rows[i + 1] - rows[i]);
+        let project = |v: f32| gap * v / (n2 * hz * hz + (n2 - 1.) * v * v).sqrt();
+        let row = y as f32 - 1080.;
+        let transverse = (row - project(row * py + hy) / py) * slope;
+        Some([2., 1., 0.].map(|channel| {
+            let slot = (x as f32 - 1920.) * 3. + channel;
+            let axial = slot - project(slot * px - hx) / px;
+            let cycle = (axial - transverse) * frequency - offset;
             let d = (cycle - cycle.round()).abs();
-            (0.5 + (0.25 - d) / (2. * edge)).clamp(0., 1.)
+            0.25 - d
         }))
+    }
+
+    /// Composite two normalized SDR colors, including symmetric crosstalk
+    /// compensation. Returns black outside the active portrait region.
+    pub fn composite(&self, x: u32, y: u32, left: [f32; 3], right: [f32; 3]) -> [f32; 3] {
+        let Some(boundaries) = self.boundaries(x, y) else {
+            return [0.; 3];
+        };
+        std::array::from_fn(|i| {
+            let leakage = (left[i] - right[i]) * self.0[2][3];
+            let l = (left[i] + leakage).clamp(0., 1.);
+            let r = (right[i] - leakage).clamp(0., 1.);
+            let d = boundaries[i];
+            let w = (0.5 + d / (2. * self.0[2][2])).clamp(0., 1.);
+            let base = r + (l - r) * w;
+            let width = self.0[5][2];
+            if width == 0. {
+                return base;
+            }
+            let t = ((d.abs() / width - 0.25) / 1.25).clamp(0., 1.);
+            let common = l.min(r);
+            common + (base - common) * t * t * (3. - 2. * t)
+        })
+    }
+}
+
+fn validate_guard(width: f32) -> io::Result<()> {
+    if !(0.0..=0.1).contains(&width) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "guard must be 0..=0.1 lens cycles",
+        ));
+    }
+    Ok(())
+}
+
+/// Adaptive eye stabilization for applications with a custom tracking source.
+/// Call once per new calibrated pair. Time is monotonic host sample time.
+/// Both eyes share one filtered center. Large motions bypass center smoothing.
+#[derive(Default, Debug)]
+pub struct Stabilizer {
+    previous: Option<(std::time::Instant, PanelPose)>,
+}
+impl Stabilizer {
+    /// Suppress small measurement changes and independently steady the eye
+    /// baseline. A gap longer than 40 ms starts a new history.
+    pub fn update(&mut self, mut pair: PanelPose, now: std::time::Instant) -> PanelPose {
+        if let Some((last, old)) = self.previous
+            && let Some(dt) = now.checked_duration_since(last)
+            && dt.as_millis() <= 40
+            && !dt.is_zero()
+        {
+            let elapsed = dt.as_secs_f32();
+            for k in 0..3 {
+                let center = (pair.left_mm[k] + pair.right_mm[k]) * 0.5;
+                let delta = (old.left_mm[k] + old.right_mm[k]) * 0.5 - center;
+                // The influence of the old center tends to zero rapidly once
+                // displacement exceeds a fraction of a millimeter.
+                let radius = if k == 2 { 1.4 } else { 0.75 };
+                let retained = (-elapsed / 0.019).exp() / (1. + (delta / radius).powi(4));
+                let smoothed = center + delta * retained;
+                let spread = pair.right_mm[k] - pair.left_mm[k];
+                let change = old.right_mm[k] - old.left_mm[k] - spread;
+                let baseline =
+                    spread + change * (-elapsed / 0.045).exp() / (1. + (change / 5.).powi(4));
+                pair.left_mm[k] = smoothed - baseline * 0.5;
+                pair.right_mm[k] = smoothed + baseline * 0.5;
+            }
+        }
+        self.previous = Some((now, pair));
+        pair
     }
 }

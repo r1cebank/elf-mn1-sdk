@@ -16,7 +16,7 @@ cargo run --release --features desktop --example cubes -- --screen 1 --depth 0.8
 
 The static test reads the attached device's calibration and temperature. It assumes a centered viewer at 400 mm with 64 mm eye separation and leaves the camera off. The third command **starts the camera**. Face the display and move slightly. The orange cube should float in front of the border, mint should be near the screen and blue should recede. Press Space for mono or Escape to close. Add `--seconds 60` for automatic exit. Supply `--ports COMMAND EVENTS` if the OS cannot identify the CDC interfaces. With multiple panels, pair each monitor with the correct two ports yourself.
 
-The cubes app defaults to 80% depth. Use `--lead-ms 0` to compare unpredicted tracking with the default 22 ms of horizontal prediction. The maximum is 60 ms. On macOS the desktop window covers the full screen above the menu bar, without changing the main display's menu settings.
+The cubes app uses 80% depth, stabilized tracking, zero prediction and a 0.045-cycle optical guard. Try `--guard 0` for the unmodified optical response, `--raw` to bypass stabilization, or `--lead-ms N` to experiment with horizontal prediction up to 60 ms. Change one parameter at a time. On macOS the window covers the Sony above the menu bar without changing the main display's menu settings.
 
 ## Choose the integration layer
 
@@ -47,8 +47,9 @@ Call this once from the host's resumed handler. Pass the host's existing GPU han
 use elf_mn1_sdk::display::{desktop::Display, gpu::EYE_FORMAT, PORTRAIT};
 use wmmd_render_wgpu::RenderTarget;
 
-let sony = Display::open(events, Some(screen_index), &ctx.instance,
+let mut sony = Display::open(events, Some(screen_index), &ctx.instance,
                          &ctx.adapter, &ctx.device, &ctx.queue)?;
+sony.set_guard(0.045)?; // Optional, same setting as the cubes example.
 ```
 
 Route redraw requests to `sony.window().id()`. Request another redraw at the game's frame cadence. In the draw handler, adapt the application's per-eye draw function to this shape.
@@ -70,7 +71,9 @@ If your renderer already owns two sampleable SDR targets and a presentation surf
 
 ### Motion and latency
 
-`LivePanel::frame` estimates lateral motion over three sensor intervals and translates the virtual cameras and lens model together. The default 22 ms estimate comes from replay experiments with assumed presentation delays. It is not a measurement of your display pipeline. The implementation ignores small movements, caps displacement at 12 mm, suppresses prediction for gaps and older samples, and never changes the measured baseline. Use `set_prediction(Duration::ZERO)` if your engine already predicts poses. The lower-level `TrackingSession` returns unpredicted samples. Live motion quality depends on USB scheduling, viewer distance and your render queue.
+`LivePanel` stabilizes the measured eye separation and small changes in the viewer's center on each new sensor sample. Larger changes bypass center smoothing. A gap over 40 ms resets the filter. Use `set_stabilization(false)` to bypass it, or `Stabilizer::update` for your own stream. Horizontal prediction is off by default. The optional `set_prediction` extrapolates from three sensor intervals, caps travel at 12 mm and suppresses prediction on gaps and stale samples. Adding 22 ms of lead produced visible jitter on the test unit.
+
+Sample as late as possible. The desktop path reads the current pair after acquiring the drawable. `LivePanel::timed_frame` and `RenderFrame::pose_age` measure time since host receipt, excluding camera processing and subsequent presentation latency. The cubes app targets absolute 60 Hz deadlines and reports frame intervals and pose ages on exit. Timing counts draw callbacks, excludes gaps on reacquisition and does not measure physical scanout.
 
 ### Ownership and loss
 
@@ -80,6 +83,12 @@ If your renderer already owns two sampleable SDR targets and a presentation surf
 
 The new WGSL and Godot passes were written from the geometry, public SDK calibration fields and measured image behavior. Neither pass loads or embeds Sony shader source, bytecode, textures or runtime libraries. This is an independent experimental model. No formal clean-room certification is claimed.
 
-The 4K transport carries a centered 1080×2160 aperture at x = 1380. Pixel centers count down from the top. At each RGB emitter, project a ray toward the eye midpoint through the refracting sheet. Snell's law gives the lateral travel factor for gap g, index n, distance z and lateral vector r as `g / sqrt(n² z² + (n² − 1) |r|²)`. Resolve the crossing perpendicular to the slanted lens rows, then evaluate a periodic two-eye aperture. An edge ramp reduces abrupt transitions. The CPU `weights` method is a reference for ports to other shaders.
+The 4K transport carries a centered 1080×2160 aperture at x = 1380. Use zero-based integer pixel indices from the top left, RGB emitter offsets (2, 1, 0) and the center origin (1920, 1080). Evaluate refraction separately on the horizontal and vertical axes. For signed displacement d from the head midpoint, gap g, refractive index n and distance z, subtract `g d / sqrt(n² z² + (n² − 1) d²)` in physical units before projecting onto the normal of the slanted lens rows.
 
-The row direction and RGB order come from panel observations. The 7 ppm/°C effective expansion, phase origin relative to half the lens-count field and 0.12-subpixel transition half-width are estimates from one display. The model omits the vertical correction table and vendor color corrections. More units and viewer tests are needed. Synthetic GPU tests and eye-image disparity cannot establish optical separation through a physical lens.
+The effective pitch scales by `1 + 7.0743e-6 (T − Tcal)`. The phase origin in cycles is `0.25 − offset_average / lens_count` plus a vertical residual divided by the same count. Linearly interpolate the ten residuals at `clamp(y / 216 − 0.5, 0, 9)`. The transition half-width is half a phase bin. The compositor adds a small symmetric correction proportional to the difference between eye colors and clamps each before mixing. These are empirical observations from one calibration and comparisons against reference output. See `Optics::weights` for the unguarded left-eye fractions and `Optics::composite` for a CPU implementation including both color correction and the optional guard.
+
+### Reducing visible ghosting
+
+The SDK's default optical guard is zero. To try the setting used by the cubes, call `display.set_guard(0.045)?` or pass `frame.optics.with_guard(0.045)?` to your compositor. Values range from 0 to 0.1 lens cycles. Near boundaries between viewing zones the guard reduces light specific to one eye while retaining the minimum intensity shared by both eyes per channel. This preserves identical HUD pixels, the camera geometry and the depth setting. A wider guard can dim fine stereo edges or change their color. Judge the result both at rest and during motion.
+
+With the guard disabled, eight synthetic views using one display's calibration agreed with the reference rendering within one 8-bit code value per channel. This checks pixel math only. It cannot measure physical light leakage, viewer tracking accuracy or end-to-end latency.

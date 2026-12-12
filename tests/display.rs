@@ -15,7 +15,7 @@ fn fixture() -> StereoFrame {
         pitch: [0.02, 0.06],
         panel_size: [64.8, 129.6],
         lenticular: [400., 0.45, 0.5, 1.6, 0.06],
-        vertical_map: [0.; 10],
+        vertical_map: std::array::from_fn(|i| i as f32 * 0.06),
         pose_mapping: [0; 64],
     };
     StereoFrame::new(
@@ -135,49 +135,115 @@ fn compare_gpu_to_cpu() {
         usage: BufferUsages::MAP_READ | BufferUsages::COPY_DST,
         mapped_at_creation: false,
     });
-    let mut enc = device.create_command_encoder(&Default::default());
-    for (view, color) in stereo.eyes().iter().zip([Color::WHITE, Color::BLACK]) {
-        let _pass = enc.begin_render_pass(&RenderPassDescriptor {
-            color_attachments: &[Some(RenderPassColorAttachment {
-                view,
-                depth_slice: None,
-                resolve_target: None,
-                ops: Operations {
-                    load: LoadOp::Clear(color),
-                    store: StoreOp::Store,
+    for guard in [0., 0.045] {
+        let mut enc = device.create_command_encoder(&Default::default());
+        for (view, color) in stereo.eyes().iter().zip([Color::WHITE, Color::BLACK]) {
+            let _pass = enc.begin_render_pass(&RenderPassDescriptor {
+                color_attachments: &[Some(RenderPassColorAttachment {
+                    view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: Operations {
+                        load: LoadOp::Clear(color),
+                        store: StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            });
+        }
+        let opt = fixture().optics.with_guard(guard).unwrap();
+        stereo.encode(&queue, &mut enc, &target, opt).unwrap();
+        enc.copy_texture_to_buffer(
+            target.as_image_copy(),
+            TexelCopyBufferInfo {
+                buffer: &read,
+                layout: TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(4 * w),
+                    rows_per_image: None,
                 },
-            })],
-            ..Default::default()
-        });
-    }
-    let opt = fixture().optics;
-    stereo.encode(&queue, &mut enc, &target, opt).unwrap();
-    enc.copy_texture_to_buffer(
-        target.as_image_copy(),
-        TexelCopyBufferInfo {
-            buffer: &read,
-            layout: TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(4 * w),
-                rows_per_image: None,
             },
-        },
-        target.size(),
-    );
-    queue.submit([enc.finish()]);
-    read.slice(..).map_async(MapMode::Read, |r| r.unwrap());
-    device.poll(PollType::wait_indefinitely()).unwrap();
-    let pixels = read.slice(..).get_mapped_range().unwrap();
-    for y in (0..h).step_by(17) {
-        for x in (0..w).step_by(7) {
-            let at = ((y * w + x) * 4) as usize;
-            assert_eq!(pixels[at + 3], 255);
-            for (i, f) in opt.weights(x, y).unwrap_or_default().iter().enumerate() {
-                assert!(
-                    (pixels[at + i] as f32 - f * 255.).abs() < 2.,
-                    "pixel {x},{y}, channel {i}"
-                );
+            target.size(),
+        );
+        queue.submit([enc.finish()]);
+        read.slice(..).map_async(MapMode::Read, |r| r.unwrap());
+        device.poll(PollType::wait_indefinitely()).unwrap();
+        let pixels = read.slice(..).get_mapped_range().unwrap();
+        for y in (0..h).step_by(17) {
+            for x in (0..w).step_by(7) {
+                let at = ((y * w + x) * 4) as usize;
+                assert_eq!(pixels[at + 3], 255);
+                for (i, f) in opt.composite(x, y, [1.; 3], [0.; 3]).iter().enumerate() {
+                    assert!(
+                        (pixels[at + i] as f32 - f * 255.).abs() < 2.,
+                        "pixel {x},{y}, channel {i}"
+                    );
+                }
+            }
+        }
+        drop(pixels);
+        read.unmap();
+    }
+}
+
+#[test]
+fn steady_small_noise_bypass_fast_motion_and_reset_after_loss() {
+    use std::time::{Duration, Instant};
+    let now = Instant::now();
+    let pose = PanelPose::centered(400., 64.);
+    let mut f = Stabilizer::default();
+    f.update(pose, now);
+    let shifted = |delta: f32| {
+        let mut p = pose;
+        p.left_mm[0] += delta;
+        p.right_mm[0] += delta;
+        p
+    };
+    let small = f.update(shifted(0.2), now + Duration::from_millis(6));
+    assert!((small.right_mm[0] - 32.).abs() < 0.09);
+    let large = f.update(shifted(5.), now + Duration::from_millis(12));
+    assert!((large.right_mm[0] - 37.).abs() < 0.01);
+    assert_eq!(f.update(pose, now + Duration::from_millis(120)), pose);
+}
+
+#[test]
+fn compensation_preserves_shared_content() {
+    let o = fixture().optics;
+    let rgb = [0.3, 0.5, 0.7];
+    for x in LEFT..LEFT + 1080 {
+        assert_eq!(o.composite(x, 500, rgb, rgb), rgb);
+    }
+    assert_eq!(o.composite(0, 0, rgb, rgb), [0.; 3]);
+    let contrasted = o.composite(1920, 500, [0.8; 3], [0.2; 3]);
+    assert!(contrasted.iter().any(|v| *v > 0.8 || *v < 0.2));
+}
+
+#[test]
+fn guard_only_attenuates_differences_near_boundaries() {
+    let original = fixture().optics;
+    for bad in [f32::NAN, -0.01, 0.101, f32::INFINITY] {
+        assert!(original.with_guard(bad).is_err());
+    }
+    let guarded = original.with_guard(0.045).unwrap();
+    let mut attenuated = 0;
+    let mut unchanged = 0;
+    for x in LEFT..LEFT + 1080 {
+        let equal = [0.15, 0.45, 0.75];
+        assert_eq!(guarded.composite(x, 100, equal, equal), equal);
+        assert_eq!(original.weights(x, 100), guarded.weights(x, 100));
+        for (l, r) in [(0., 1.), (1., 0.)] {
+            let before = original.composite(x, 100, [l; 3], [r; 3]);
+            let after = guarded.composite(x, 100, [l; 3], [r; 3]);
+            for (a, b) in before.into_iter().zip(after) {
+                assert!(b >= 0. && b <= a + 1e-6);
+                if a - b > 0.1 {
+                    attenuated += 1;
+                }
+                if a == 1. && b == 1. {
+                    unchanged += 1;
+                }
             }
         }
     }
+    assert!(attenuated > 100 && unchanged > 1500);
 }

@@ -78,6 +78,8 @@ pub enum Status {
 pub struct RenderFrame<'a> {
     /// Cameras and optical state sampled together.
     pub view: StereoFrame,
+    /// Pose age at render start. Zero for a static viewer.
+    pub pose_age: std::time::Duration,
     /// Left then right RGBA8 unorm attachments, 1080×2160 each.
     pub eyes: &'a [wgpu::TextureView; 2],
     /// Record any eye-specific render passes here.
@@ -94,6 +96,7 @@ pub struct Display {
     device: Device,
     queue: Queue,
     output: StereoOutput,
+    guard: f32,
 }
 
 impl Display {
@@ -146,7 +149,14 @@ impl Display {
             device: device.clone(),
             queue: queue.clone(),
             output,
+            guard: 0.,
         })
+    }
+    /// Set the optional optical guard in lens cycles. See [super::Optics::with_guard].
+    pub fn set_guard(&mut self, width: f32) -> io::Result<()> {
+        super::validate_guard(width)?;
+        self.guard = width;
+        Ok(())
     }
     /// Output window for redraw requests and event routing.
     pub fn window(&self) -> &Window {
@@ -182,13 +192,19 @@ impl Display {
                 ));
             }
         };
-        let Some(frame) = self.camera.frame()? else {
-            return Ok(Status::Acquiring);
+        let (frame, pose_age) = match &self.camera {
+            Viewer::Tracked(live) => match live.timed_frame()? {
+                Some(sample) => sample,
+                None => return Ok(Status::Acquiring),
+            },
+            Viewer::Fixed(view) => (*view, std::time::Duration::ZERO),
         };
-        let view = frame.with_depth(depth)?;
+        let mut view = frame.with_depth(depth)?;
+        view.optics = view.optics.with_guard(self.guard)?;
         let mut encoder = self.device.create_command_encoder(&Default::default());
         draw(RenderFrame {
             view,
+            pose_age,
             eyes: self.output.eyes(),
             encoder: &mut encoder,
         });

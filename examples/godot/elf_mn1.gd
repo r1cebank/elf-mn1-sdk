@@ -9,6 +9,7 @@ signal device_error(message: String)
 @export var bridge_arguments: PackedStringArray = []
 @export var screen_index := 1
 @export_range(0.0, 1.0) var depth := 1.0
+@export_range(0.0, 0.1, 0.001) var optical_guard := 0.0
 @export_range(0.01, 10000.0) var screen_height := 2.0
 @export var near_clip := 0.01
 @export var far_clip := 1000.0
@@ -75,8 +76,8 @@ func _process(_delta: float) -> void:
 		var errors: FileAccess = _child["stderr"]
 		_fail("ELF-MN1 bridge exited. " + errors.get_buffer(4096).get_string_from_utf8())
 		return
-	_packet.append_array(_channel.get_buffer(81 - _packet.size()))
-	if _packet.size() < 81:
+	_packet.append_array(_channel.get_buffer(129 - _packet.size()))
+	if _packet.size() < 129:
 		if Time.get_ticks_msec() - _sent > 15000:
 			_fail("ELF-MN1 bridge timed out.")
 		return
@@ -103,9 +104,10 @@ func _draw_pair(v: PackedFloat32Array) -> void:
 		eye.set_frustum(screen_height*k, -Vector2(pos.x,pos.y)*k, near_clip, far_clip)
 		var vp := eye.get_viewport() as SubViewport
 		vp.render_target_update_mode = SubViewport.UPDATE_ONCE
-	for i in 3:
+	v[30] = clampf(optical_guard, 0.0, 0.1)
+	for i in 6:
 		var j := 8 + 4*i
-		_surface.set_shader_parameter(["viewer_gap","material_params","lattice"][i], Vector4(v[j],v[j+1],v[j+2],v[j+3]))
+		_surface.set_shader_parameter(["viewer_gap","material_params","lattice","map_a","map_b","map_c"][i], Vector4(v[j],v[j+1],v[j+2],v[j+3]))
 	if not _window.visible:
 		_window.show()
 		_window.position = DisplayServer.screen_get_position(screen_index)

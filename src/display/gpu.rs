@@ -65,7 +65,7 @@ impl StereoOutput {
         let views = eyes.map(|t| t.create_view(&Default::default()));
         let config = device.create_buffer(&BufferDescriptor {
             label: Some("lens model"),
-            size: 48,
+            size: 96,
             usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -156,7 +156,7 @@ impl StereoOutput {
                 "expected a matching 3840×2160 single-sample render target",
             ));
         }
-        let mut data = [0; 48];
+        let mut data = [0; 96];
         for (chunk, v) in data
             .as_chunks_mut::<4>()
             .0

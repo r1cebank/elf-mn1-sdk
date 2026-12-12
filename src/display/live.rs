@@ -19,6 +19,7 @@ struct State {
     frame: Option<(Instant, StereoFrame)>,
     error: Option<String>,
     motion: Motion,
+    filtered: Option<StereoFrame>,
 }
 // Measure lateral motion over about one 60 Hz display frame. Last three
 // sensor intervals on the tested panel. Reject timing gaps and jumps.
@@ -58,6 +59,7 @@ pub struct LivePanel {
     quit: Arc<AtomicBool>,
     worker: Option<JoinHandle<io::Result<()>>>,
     lead: Duration,
+    stabilize: bool,
 }
 
 impl LivePanel {
@@ -105,6 +107,7 @@ impl LivePanel {
                 let mut refresh = Instant::now() + Duration::from_secs(15);
                 let mut lock = 0u8;
                 let mut previous = None;
+                let mut filter = super::Stabilizer::default();
                 let result = (|| {
                     while !stop.load(Ordering::Acquire) {
                         let deadline = Instant::now() + Duration::from_millis(50);
@@ -113,10 +116,13 @@ impl LivePanel {
                                 previous = Some(p.frame);
                                 lock = lock.saturating_add(1);
                                 if lock >= 5 {
-                                    let frame = StereoFrame::new(&cal, p, temp)?;
                                     let now = Instant::now();
+                                    let frame = StereoFrame::new(&cal, p, temp)?;
+                                    let stabilized =
+                                        StereoFrame::new(&cal, filter.update(p, now), temp)?;
                                     let mut state = output.lock().unwrap();
                                     state.motion.push(now, frame.optics.0[0][0]);
+                                    state.filtered = Some(stabilized);
                                     state.frame = Some((now, frame));
                                 }
                             }
@@ -142,14 +148,20 @@ impl LivePanel {
             .map_err(|_| io::Error::other("camera thread exited during setup"))??;
         Ok(Self {
             worker: Some(worker),
-            lead: Duration::from_millis(22),
+            lead: Duration::ZERO,
+            stabilize: true,
             state,
             quit,
         })
     }
 
+    /// Toggle adaptive pose stabilization (enabled by default).
+    pub fn set_stabilization(&mut self, enable: bool) {
+        self.stabilize = enable;
+    }
+
     /// Set bounded horizontal motion prediction. Zero disables prediction.
-    /// The initial estimate is 22 ms. This does not alter raw USB samples.
+    /// Prediction is off by default. This does not alter raw USB samples.
     pub fn set_prediction(&mut self, lead: Duration) {
         self.lead = lead.min(Duration::from_millis(60));
     }
@@ -157,6 +169,10 @@ impl LivePanel {
     /// Latest stable pair, or None during acquisition or after 250 ms without
     /// a fresh pose. Age is measured from host receipt. Device failures return Err.
     pub fn frame(&self) -> io::Result<Option<StereoFrame>> {
+        Ok(self.timed_frame()?.map(|(view, _)| view))
+    }
+    /// Snapshot and its age since the host received the pair.
+    pub fn timed_frame(&self) -> io::Result<Option<(StereoFrame, Duration)>> {
         let state = self
             .state
             .lock()
@@ -174,12 +190,15 @@ impl LivePanel {
         if age > Duration::from_millis(250) {
             return Ok(None);
         }
+        if self.stabilize {
+            frame = state.filtered.unwrap_or(frame);
+        }
         let shift = state.motion.shift(self.lead, age);
         frame.optics.0[0][0] += shift;
         for camera in &mut frame.cameras {
             camera.eye_mm[0] += shift;
         }
-        Ok(Some(frame))
+        Ok(Some((frame, age)))
     }
     /// Stop the camera and join the worker, reporting any shutdown error.
     pub fn stop(mut self) -> io::Result<()> {

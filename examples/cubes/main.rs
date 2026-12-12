@@ -29,10 +29,50 @@ struct App {
     duration: Option<Duration>,
     depth: f32,
     lead_ms: u64,
+    guard: f32,
     mono: bool,
     fixed: bool,
+    raw: bool,
     running: Option<Running>,
     error: Option<Box<dyn Error>>,
+}
+#[derive(Default)]
+struct Stats {
+    intervals: [u64; 32],
+    ages: [u64; 32],
+}
+impl Stats {
+    fn report(&self) {
+        for (label, bins) in [
+            ("Frame interval", &self.intervals),
+            ("Pose age", &self.ages),
+        ] {
+            let count = bins.iter().sum::<u64>();
+            if count == 0 {
+                continue;
+            }
+            let pct = |p: u64| {
+                let mut n = 0;
+                bins.iter()
+                    .position(|v| {
+                        n += v;
+                        n * 100 >= count * p
+                    })
+                    .unwrap()
+            };
+            eprintln!(
+                "{label} in ms, rounded (31 includes higher): p50 {} p95 {} p99 {}, >25 ms {}/{}",
+                pct(50),
+                pct(95),
+                pct(99),
+                bins[26..].iter().sum::<u64>(),
+                count
+            );
+        }
+    }
+    fn add(bins: &mut [u64; 32], dt: Duration) {
+        bins[((dt.as_micros() + 500) / 1000).min(31) as usize] += 1;
+    }
 }
 struct Running {
     display: Display,
@@ -42,6 +82,8 @@ struct Running {
     next: Instant,
     visible: bool,
     count: u64,
+    last: Instant,
+    timing: Stats,
 }
 impl App {
     fn open(&mut self, events: &ActiveEventLoop) -> Result<()> {
@@ -75,13 +117,16 @@ impl App {
         let mut camera =
             Viewer::connect(ports, self.fixed.then_some(PanelPose::centered(400., 64.)))?;
         if let Viewer::Tracked(live) = &mut camera {
+            live.set_stabilization(!self.raw);
             live.set_prediction(Duration::from_millis(self.lead_ms));
             eprintln!(
                 "Depth {}, motion prediction {} ms",
                 self.depth, self.lead_ms
             );
         }
-        let display = Display::attach(camera, window, surface, &adapter, &device, &queue)?;
+        let mut display = Display::attach(camera, window, surface, &adapter, &device, &queue)?;
+        display.set_guard(self.guard)?;
+        eprintln!("Optical guard {} cycles", self.guard);
         let now = Instant::now();
         eprintln!(
             "{} on {:?}, {:?} via {:?}. Face the display. Space toggles mono, Esc closes.",
@@ -102,6 +147,8 @@ impl App {
             next: now,
             visible: false,
             count: 0,
+            last: now,
+            timing: Stats::default(),
         });
         Ok(())
     }
@@ -112,6 +159,7 @@ impl App {
                 r.count,
                 r.start.elapsed().as_secs_f32()
             );
+            r.timing.report();
             if let Err(e) = r.display.close() {
                 self.error.get_or_insert(e.into());
             }
@@ -139,9 +187,19 @@ impl ApplicationHandler for App {
             self.finish(events);
             return;
         }
-        if Instant::now() >= r.next {
+        let now = Instant::now();
+        if now >= r.next {
             r.display.window().request_redraw();
-            r.next = Instant::now() + Duration::from_millis(if r.visible { 15 } else { 32 });
+            let interval = if r.visible {
+                Duration::from_nanos(16_666_667)
+            } else {
+                Duration::from_millis(32)
+            };
+            // Keep absolute deadlines instead of accumulating wake-up error.
+            r.next += interval;
+            if r.next <= now {
+                r.next = now + interval;
+            }
         }
         events.set_control_flow(ControlFlow::WaitUntil(r.next));
     }
@@ -164,12 +222,18 @@ impl ApplicationHandler for App {
                 let Some(r) = self.running.as_mut() else {
                     return;
                 };
-                let time = r.start.elapsed().as_secs_f32();
+
                 let depth = if self.mono { 0. } else { self.depth };
-                match r
-                    .display
-                    .render(depth, |frame| r.scene.draw(&r.queue, frame, time))
-                {
+                match r.display.render(depth, |frame| {
+                    Stats::add(&mut r.timing.ages, frame.pose_age);
+                    let now = Instant::now();
+                    if r.visible {
+                        Stats::add(&mut r.timing.intervals, now - r.last);
+                    }
+                    r.last = now;
+                    r.scene
+                        .draw(&r.queue, frame, r.start.elapsed().as_secs_f32())
+                }) {
                     Ok(Status::Presented(n)) => {
                         if !r.visible {
                             eprintln!("Using viewer frame {n}, presenting cubes.");
@@ -195,7 +259,8 @@ impl ApplicationHandler for App {
 fn main() -> Result<()> {
     let mut app = App {
         depth: 0.8,
-        lead_ms: 22,
+        guard: 0.045,
+        lead_ms: 0,
         ..Default::default()
     };
     let mut args = std::env::args().skip(1);
@@ -203,6 +268,7 @@ fn main() -> Result<()> {
         let mut value = || args.next().ok_or("missing argument");
         match option.as_str() {
             "--list" => app.list = true,
+            "--raw" => app.raw = true,
             "--static" => app.fixed = true,
             "--screen" => app.screen = Some(value()?.parse()?),
             "--seconds" => app.duration = Some(Duration::from_secs(value()?.parse()?)),
@@ -213,15 +279,19 @@ fn main() -> Result<()> {
                 })
             }
             "--lead-ms" => app.lead_ms = value()?.parse()?,
+            "--guard" => app.guard = value()?.parse()?,
             "--depth" => app.depth = value()?.parse()?,
             "--help" | "-h" => {
                 println!(
-                    "cubes [--list] [--static] [--screen INDEX] [--ports COMMAND EVENTS] [--depth 0..1] [--lead-ms 0..60] [--seconds N]"
+                    "cubes [--list] [--static] [--raw] [--screen INDEX] [--ports COMMAND EVENTS] [--depth 0..1] [--guard 0..0.1] [--lead-ms 0..60] [--seconds N]"
                 );
                 return Ok(());
             }
             _ => return Err(format!("unknown option {option}").into()),
         }
+    }
+    if !(0.0..=0.1).contains(&app.guard) {
+        return Err("expected guard between 0 and 0.1".into());
     }
     if app.lead_ms > 60 {
         return Err("expected lead between 0 and 60 ms".into());

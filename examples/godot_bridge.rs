@@ -26,7 +26,7 @@ fn main() -> io::Result<()> {
     let panel = Viewer::connect(ports, fixed.then_some(PanelPose::centered(400., 64.)))?;
     let mut output = io::stdout().lock();
     loop {
-        let mut packet = [0u8; 81];
+        let mut packet = [0u8; 129];
         if let Some(frame) = panel.frame()? {
             packet[0] = 1;
             let values = frame.cameras[0]
