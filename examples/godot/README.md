@@ -2,6 +2,19 @@
 
 Use the same game world in two eye viewports and a separate native output window. The main camera and game simulation stay in the project. Tested with Godot 4.6.3 on macOS. The included node uses [nonblocking process pipes](https://docs.godotengine.org/en/stable/classes/class_os.html#class-os-method-execute-with-pipe) and [Camera3D frustums](https://docs.godotengine.org/en/stable/classes/class_camera3d.html#class-camera3d-method-set-frustum).
 
+## Try the tracked cubes
+
+From the SDK root, replace `godot` with your Godot executable and `1` with the extended panel's index in Godot. On Windows use the helper's .exe path. Pass an absolute executable path.
+
+```sh
+cargo build --locked --release --features serial --example godot_bridge
+godot --path examples/godot --script cubes.gd -- 1 "$PWD/target/release/examples/godot_bridge" 90
+```
+
+This starts the camera and exits after 90 seconds. A status window remains on the main display. Face the Sony. The portrait output appears after tracking locks. Compare the orange foreground cube to the white frame at the panel plane, the mint cube at the center and the blue cube behind the frame. The scene uses full measured separation and a 0.045-cycle optical guard. For less disparity, reduce `rig.depth` or move the cube centers toward local z = 0 in `cubes.gd`. The fixed-pose bridge check below is only useful at its assumed eye position.
+
+## Add the node to a game
+
 1. Build the helper from the SDK checkout with `cargo build --release --features serial --example godot_bridge`. The executable is in `target/release/examples/` with an .exe suffix on Windows.
 2. Copy `elf_mn1.gd` and `elf_mn1.gdshader` together into your project. Add a Node3D and attach the script. Place it at the desired screen plane. Positive local Z faces the viewer. Keep its scale at one and set **Screen Height** in game units. A cube at local z = 0.2 with height 0.3 works with a screen height of 2.
 3. Set **Bridge Executable** to the built executable path. For exports, ship a platform-specific executable outside the PCK with execute permission. Set the path before adding the node to the tree, for example with `OS.get_executable_path().get_base_dir().path_join("godot_bridge")`. Include your normal signing steps for the target platform.
@@ -10,6 +23,6 @@ Use the same game world in two eye viewports and a separate native output window
 
 Keep the helper and scripts on the same SDK revision. Set **Optical Guard** to 0.045 to try reducing double edges without reducing stereo depth. Set it to zero for the original response. Larger values may dim stereo edges.
 
-Connect `tracking_changed` and `device_error` for UI. The node requests poses even when the tree is paused. On stale data it stops updating the two eye textures. Call `stop()` or remove the node to close the child and camera. Create a fresh node after reconnecting a device.
+Connect `tracking_changed`, `stopped` and `device_error` for UI. The node requests poses even when the tree is paused. On stale data it stops updating the two eye textures. Call `stop()` or remove the node to close the child and camera. Create a fresh node after reconnecting a device.
 
 The helper runs as a child with private stdin/stdout, no server or network port. Each ASCII question mark requests 129 bytes. The first byte indicates validity. The remaining bytes are 32 little-endian floats containing panel width and height, left and right XYZ in millimeters, then the six vectors from `Optics::uniforms()`. Invalid snapshots contain zeros. Any other request or EOF closes the session. The bridge never sends image data. Use only your own trusted executable.

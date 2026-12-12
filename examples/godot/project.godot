@@ -1,0 +1,12 @@
+config_version=5
+
+[application]
+config/name="ELF-MN1 • Tracked cubes"
+
+[display]
+window/size/viewport_width=440
+window/size/viewport_height=180
+
+[rendering]
+renderer/rendering_method="gl_compatibility"
+environment/defaults/default_clear_color=Color(0.022, 0.052, 0.105, 1)

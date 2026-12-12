@@ -4,6 +4,7 @@ extends Node3D
 ## The game keeps its main camera. This node owns a second window and the bridge.
 
 signal tracking_changed(locked: bool)
+signal stopped
 signal device_error(message: String)
 @export_file var bridge_executable: String
 @export var bridge_arguments: PackedStringArray = []
@@ -118,6 +119,7 @@ func _fail(reason: String) -> void:
 	device_error.emit(reason)
 
 func stop() -> void:
+	var was_running := _channel != null
 	set_process(false)
 	if _channel != null:
 		_channel.store_8(33)
@@ -130,6 +132,9 @@ func stop() -> void:
 	if _locked:
 		_locked = false
 		tracking_changed.emit(false)
+
+	if was_running:
+		stopped.emit()
 
 func _exit_tree() -> void:
 	stop()
