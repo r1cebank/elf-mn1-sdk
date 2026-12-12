@@ -28,14 +28,14 @@ If the OS omits interface numbers or you have several displays, pass the two kno
 
 ## Add to an application
 
-To use the GitHub version, add this dependency to your application's Cargo.toml.
+Run `cargo add elf-mn1-sdk --features serial` or add the [crates.io package](https://crates.io/crates/elf-mn1-sdk) to your application's Cargo.toml.
 
 ```toml
 [dependencies]
-elf-mn1-sdk = { git = "https://github.com/r1cebank/elf-mn1-sdk.git", features = ["serial"] }
+elf-mn1-sdk = { version = "0.1", features = ["serial"] }
 ```
 
-For a local checkout, replace the `git` entry with `path = "../elf-mn1-sdk"`. Once 0.1 is available on crates.io, use `version = "0.1"` instead. Omit the feature for a custom transport.
+Omit the feature for a custom transport. To use a local checkout, replace the `version` entry with `path = "../elf-mn1-sdk"`. For the development branch use `git = "https://github.com/r1cebank/elf-mn1-sdk.git"`.
 
 ### Inspect without changing settings
 
