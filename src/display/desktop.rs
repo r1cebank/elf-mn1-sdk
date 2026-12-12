@@ -51,11 +51,12 @@ pub fn window(event_loop: &ActiveEventLoop, monitor: &MonitorHandle) -> io::Resu
     let attrs = attrs.with_fullscreen(Some(winit::window::Fullscreen::Borderless(Some(
         monitor.clone(),
     ))));
-    #[cfg(target_os = "macos")]
-    let attrs = attrs.with_window_level(winit::window::WindowLevel::AlwaysOnTop);
     let window = Arc::new(event_loop.create_window(attrs).map_err(io::Error::other)?);
     #[cfg(target_os = "macos")]
-    window.set_outer_position(monitor.position());
+    {
+        window.set_outer_position(monitor.position());
+        cover_screen(&window, monitor)?;
+    }
     window.set_cursor_visible(false);
     Ok(window)
 }
@@ -205,4 +206,45 @@ impl Display {
     pub fn close(self) -> io::Result<()> {
         self.camera.stop()
     }
+}
+
+// A floating winit window can sit underneath the macOS menu bar. Align this
+// window to the full NSScreen frame and raise just this display's surface.
+// Do not change application-wide Dock/menu settings or create a new Space.
+#[cfg(target_os = "macos")]
+fn cover_screen(window: &Window, monitor: &MonitorHandle) -> io::Result<()> {
+    use objc2::{MainThreadMarker, rc::Retained};
+    use objc2_app_kit::{NSApplication, NSMainMenuWindowLevel};
+    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let mtm = MainThreadMarker::new()
+        .ok_or_else(|| io::Error::other("create the display on the main thread"))?;
+    if window.current_monitor().as_ref() != Some(monitor) {
+        return Err(io::Error::other("output window missed the selected screen"));
+    }
+    let RawWindowHandle::AppKit(handle) =
+        window.window_handle().map_err(io::Error::other)?.as_raw()
+    else {
+        return Err(io::Error::other("expected an AppKit window"));
+    };
+    let windows = NSApplication::sharedApplication(mtm).windows();
+    for native in windows.iter() {
+        if native.contentView().is_some_and(|view| {
+            std::ptr::eq(Retained::as_ptr(&view).cast(), handle.ns_view.as_ptr())
+        }) {
+            let screen = native
+                .screen()
+                .ok_or_else(|| io::Error::other("output screen is gone"))?;
+            native.setMovable(false);
+            native.setHasShadow(false);
+            native.setLevel(NSMainMenuWindowLevel + 1);
+            native.setFrame_display(screen.frame(), true);
+            if native.frame() != screen.frame() || native.level() <= NSMainMenuWindowLevel {
+                return Err(io::Error::other("AppKit could not cover the full panel"));
+            }
+            return Ok(());
+        }
+    }
+    Err(io::Error::other(
+        "cannot identify the output's AppKit window",
+    ))
 }

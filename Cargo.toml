@@ -17,12 +17,16 @@ include = ["src/**", "examples/**", "tests/**", "docs/**", "README.md", "LICENSE
 default = []
 serial = ["dep:serialport"]
 gpu = ["dep:wgpu"]
-desktop = ["gpu", "serial", "dep:winit"]
+desktop = ["gpu", "serial", "dep:winit", "dep:objc2", "dep:objc2-app-kit"]
 
 [dependencies]
 serialport = { version = "4.10.1", optional = true, default-features = false, features = ["usbportinfo-interface"] }
 wgpu = { version = "30.0.2", optional = true, default-features = false, features = ["std", "wgsl", "metal", "dx12", "vulkan"] }
 winit = { version = "0.30.13", optional = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = { version = "0.6", optional = true }
+objc2-app-kit = { version = "0.3.2", optional = true, default-features = false, features = ["std", "NSApplication", "NSWindow", "NSView", "NSScreen", "NSResponder"] }
 
 [dev-dependencies]
 pollster = "0.4"

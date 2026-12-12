@@ -28,6 +28,7 @@ struct App {
     ports: Option<Ports>,
     duration: Option<Duration>,
     depth: f32,
+    lead_ms: u64,
     mono: bool,
     fixed: bool,
     running: Option<Running>,
@@ -71,7 +72,15 @@ impl App {
             Some(p) => p,
             None => Ports::from_ports(&discover()?)?,
         };
-        let camera = Viewer::connect(ports, self.fixed.then_some(PanelPose::centered(400., 64.)))?;
+        let mut camera =
+            Viewer::connect(ports, self.fixed.then_some(PanelPose::centered(400., 64.)))?;
+        if let Viewer::Tracked(live) = &mut camera {
+            live.set_prediction(Duration::from_millis(self.lead_ms));
+            eprintln!(
+                "Depth {}, motion prediction {} ms",
+                self.depth, self.lead_ms
+            );
+        }
         let display = Display::attach(camera, window, surface, &adapter, &device, &queue)?;
         let now = Instant::now();
         eprintln!(
@@ -185,7 +194,8 @@ impl ApplicationHandler for App {
 }
 fn main() -> Result<()> {
     let mut app = App {
-        depth: 1.,
+        depth: 0.8,
+        lead_ms: 22,
         ..Default::default()
     };
     let mut args = std::env::args().skip(1);
@@ -202,15 +212,19 @@ fn main() -> Result<()> {
                     notifications: value()?,
                 })
             }
+            "--lead-ms" => app.lead_ms = value()?.parse()?,
             "--depth" => app.depth = value()?.parse()?,
             "--help" | "-h" => {
                 println!(
-                    "cubes [--list] [--static] [--screen INDEX] [--ports COMMAND EVENTS] [--depth 0..1] [--seconds N]"
+                    "cubes [--list] [--static] [--screen INDEX] [--ports COMMAND EVENTS] [--depth 0..1] [--lead-ms 0..60] [--seconds N]"
                 );
                 return Ok(());
             }
             _ => return Err(format!("unknown option {option}").into()),
         }
+    }
+    if app.lead_ms > 60 {
+        return Err("expected lead between 0 and 60 ms".into());
     }
     if !(0.0..=1.).contains(&app.depth) {
         return Err("expected depth between 0 and 1".into());

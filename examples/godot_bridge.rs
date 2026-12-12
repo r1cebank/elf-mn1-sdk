@@ -11,7 +11,7 @@ fn main() -> io::Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     let mut input = io::stdin().lock();
     let mut request = [0];
-    if input.read(&mut request)? == 0 || request != [b'?'] {
+    if input.read(&mut request)? == 0 || request[0] != b'?' {
         return Ok(());
     }
     let fixed = args.first().is_some_and(|v| v == "--static");
@@ -44,7 +44,7 @@ fn main() -> io::Result<()> {
             }
             return Err(e);
         }
-        if input.read(&mut request)? == 0 || request != [b'?'] {
+        if input.read(&mut request)? == 0 || request[0] != b'?' {
             break;
         }
     }

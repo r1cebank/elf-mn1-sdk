@@ -16,6 +16,8 @@ cargo run --release --features desktop --example cubes -- --screen 1 --depth 0.8
 
 The static test reads the attached device's calibration and temperature. It assumes a centered viewer at 400 mm with 64 mm eye separation and leaves the camera off. The third command **starts the camera**. Face the display and move slightly. The orange cube should float in front of the border, mint should be near the screen and blue should recede. Press Space for mono or Escape to close. Add `--seconds 60` for automatic exit. Supply `--ports COMMAND EVENTS` if the OS cannot identify the CDC interfaces. With multiple panels, pair each monitor with the correct two ports yourself.
 
+The cubes app defaults to 80% depth. Use `--lead-ms 0` to compare unpredicted tracking with the default 22 ms of horizontal prediction. The maximum is 60 ms. On macOS the desktop window covers the full screen above the menu bar, without changing the main display's menu settings.
+
 ## Choose the integration layer
 
 | Application | Features | Entry point |
@@ -65,6 +67,10 @@ The callback gets RGBA8 unorm attachments. The SDK submits the encoder, composit
 ### Keep existing eye textures
 
 If your renderer already owns two sampleable SDR targets and a presentation surface, create a pass once with `StereoOutput::from_textures(&device, surface_format, [&left, &right])?`. Render cameras from the same `StereoFrame` used for composition. Append `pass.encode(&queue, &mut encoder, &surface_image.texture, frame.optics)?`, submit once and present. The pass accepts single-sample BGRA8/RGBA8 unorm textures. The entire input UV range maps to each portrait view, so render a 1:2 projection or resolve your viewport into a portrait texture first. Only the final 3840×2160 output must be pixel exact. Recreate the pass when replacing the source textures.
+
+### Motion and latency
+
+`LivePanel::frame` estimates lateral motion over three sensor intervals and translates the virtual cameras and lens model together. The default 22 ms estimate comes from replay experiments with assumed presentation delays. It is not a measurement of your display pipeline. The implementation ignores small movements, caps displacement at 12 mm, suppresses prediction for gaps and older samples, and never changes the measured baseline. Use `set_prediction(Duration::ZERO)` if your engine already predicts poses. The lower-level `TrackingSession` returns unpredicted samples. Live motion quality depends on USB scheduling, viewer distance and your render queue.
 
 ### Ownership and loss
 

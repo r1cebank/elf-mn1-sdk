@@ -18,7 +18,38 @@ use std::{
 struct State {
     frame: Option<(Instant, StereoFrame)>,
     error: Option<String>,
+    motion: Motion,
 }
+// Measure lateral motion over about one 60 Hz display frame. Last three
+// sensor intervals on the tested panel. Reject timing gaps and jumps.
+#[derive(Default)]
+struct Motion {
+    history: [Option<(Instant, f32)>; 3],
+    speed: f32,
+}
+impl Motion {
+    fn push(&mut self, now: Instant, x: f32) {
+        self.speed = 0.;
+        if let Some((then, old)) = self.history[0] {
+            let dt = now.saturating_duration_since(then).as_secs_f32();
+            if (0.008..=0.028).contains(&dt) {
+                let v = (x - old) / dt;
+                if v.abs() <= 1100. {
+                    self.speed = v.signum() * (v.abs() - 12.).max(0.);
+                }
+            }
+        }
+        self.history.rotate_left(1);
+        self.history[2] = Some((now, x));
+    }
+    fn shift(&self, lead: Duration, age: Duration) -> f32 {
+        if age > Duration::from_millis(20) {
+            return 0.;
+        }
+        (self.speed * lead.as_secs_f32()).clamp(-12., 12.)
+    }
+}
+
 /// Owns one camera, with continuous event draining and keepalives independent
 /// of animation playback. No per-frame USB waits or unbounded sample queue.
 /// Drop it or call [Self::stop] on exit. Opening and closing can block on USB.
@@ -26,6 +57,7 @@ pub struct LivePanel {
     state: Arc<Mutex<State>>,
     quit: Arc<AtomicBool>,
     worker: Option<JoinHandle<io::Result<()>>>,
+    lead: Duration,
 }
 
 impl LivePanel {
@@ -82,7 +114,10 @@ impl LivePanel {
                                 lock = lock.saturating_add(1);
                                 if lock >= 5 {
                                     let frame = StereoFrame::new(&cal, p, temp)?;
-                                    output.lock().unwrap().frame = Some((Instant::now(), frame));
+                                    let now = Instant::now();
+                                    let mut state = output.lock().unwrap();
+                                    state.motion.push(now, frame.optics.0[0][0]);
+                                    state.frame = Some((now, frame));
                                 }
                             }
                             Ok(_) => {}
@@ -107,9 +142,16 @@ impl LivePanel {
             .map_err(|_| io::Error::other("camera thread exited during setup"))??;
         Ok(Self {
             worker: Some(worker),
+            lead: Duration::from_millis(22),
             state,
             quit,
         })
+    }
+
+    /// Set bounded horizontal motion prediction. Zero disables prediction.
+    /// The initial estimate is 22 ms. This does not alter raw USB samples.
+    pub fn set_prediction(&mut self, lead: Duration) {
+        self.lead = lead.min(Duration::from_millis(60));
     }
 
     /// Latest stable pair, or None during acquisition or after 250 ms without
@@ -125,10 +167,19 @@ impl LivePanel {
         if self.worker.as_ref().is_none_or(JoinHandle::is_finished) {
             return Err(io::Error::other("camera worker exited"));
         }
-        Ok(state
-            .frame
-            .filter(|(t, _)| t.elapsed() <= Duration::from_millis(250))
-            .map(|(_, frame)| frame))
+        let Some((t, mut frame)) = state.frame else {
+            return Ok(None);
+        };
+        let age = t.elapsed();
+        if age > Duration::from_millis(250) {
+            return Ok(None);
+        }
+        let shift = state.motion.shift(self.lead, age);
+        frame.optics.0[0][0] += shift;
+        for camera in &mut frame.cameras {
+            camera.eye_mm[0] += shift;
+        }
+        Ok(Some(frame))
     }
     /// Stop the camera and join the worker, reporting any shutdown error.
     pub fn stop(mut self) -> io::Result<()> {
@@ -198,4 +249,23 @@ impl Viewer {
             Self::Fixed(frame) => Ok(Some(*frame)),
         }
     }
+}
+
+#[test]
+fn bound_motion_and_reject_gaps() {
+    let mut m = Motion::default();
+    let t = Instant::now();
+    let lead = Duration::from_millis(22);
+    for i in 0..4 {
+        m.push(t + Duration::from_millis(i * 6), i as f32 * 1.2);
+    }
+    assert!((m.shift(lead, Duration::ZERO) - 4.136).abs() < 0.01);
+    assert_eq!(m.shift(lead, Duration::from_millis(21)), 0.);
+    assert_eq!(m.shift(Duration::ZERO, Duration::ZERO), 0.);
+    m.push(t + Duration::from_millis(75), 150.);
+    assert_eq!(m.shift(lead, Duration::ZERO), 0.);
+    for i in 0..4 {
+        m.push(t + Duration::from_millis(100 + i * 6), 150. - i as f32 * 5.);
+    }
+    assert_eq!(m.shift(lead, Duration::ZERO), -12.);
 }
