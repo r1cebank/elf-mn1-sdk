@@ -158,7 +158,9 @@ impl StereoOutput {
         }
         let mut data = [0; 48];
         for (chunk, v) in data
-            .chunks_exact_mut(4)
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
             .zip(optics.uniforms().into_iter().flatten())
         {
             chunk.copy_from_slice(&v.to_le_bytes());

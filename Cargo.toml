@@ -17,13 +17,15 @@ include = ["src/**", "examples/**", "tests/**", "docs/**", "README.md", "LICENSE
 default = []
 serial = ["dep:serialport"]
 gpu = ["dep:wgpu"]
-desktop = ["gpu", "serial", "dep:winit", "dep:pollster"]
+desktop = ["gpu", "serial", "dep:winit"]
 
 [dependencies]
 serialport = { version = "4.10.1", optional = true, default-features = false, features = ["usbportinfo-interface"] }
 wgpu = { version = "30.0.2", optional = true, default-features = false, features = ["std", "wgsl", "metal", "dx12", "vulkan"] }
 winit = { version = "0.30.13", optional = true }
-pollster = { version = "0.4", optional = true }
+
+[dev-dependencies]
+pollster = "0.4"
 
 [package.metadata.docs.rs]
 all-features = true

@@ -34,7 +34,7 @@ fn main() -> io::Result<()> {
                 .into_iter()
                 .chain(frame.cameras.into_iter().flat_map(|c| c.eye_mm))
                 .chain(frame.optics.uniforms().into_iter().flatten());
-            for (slot, value) in packet[1..].chunks_exact_mut(4).zip(values) {
+            for (slot, value) in packet[1..].as_chunks_mut::<4>().0.iter_mut().zip(values) {
                 slot.copy_from_slice(&value.to_le_bytes());
             }
         }
