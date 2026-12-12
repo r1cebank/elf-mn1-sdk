@@ -16,13 +16,66 @@ signal device_error(message: String)
 @export var far_clip := 1000.0
 
 var _child: Dictionary
-var _channel: FileAccess
-var _packet := PackedByteArray()
+## Time from the helper request to consumption by Godot, excluding sensor
+## processing, USB transit before the request and subsequent presentation.
+var bridge_age_usec := 0
+
+# A single background reader owns the nonblocking pipe. The renderer only
+# copies the newest complete packet, never a backlog of earlier positions.
+class PoseReader:
+	extends RefCounted
+	var mutex := Mutex.new()
+	var thread := Thread.new()
+	var stopping := false
+	var latest := PackedByteArray()
+	var sent := 0
+	var channel: FileAccess
+
+	func open(pipe: FileAccess) -> Error:
+		channel = pipe
+		sent = Time.get_ticks_usec()
+		return thread.start(_pump)
+
+	func _pump() -> void:
+		var packet := PackedByteArray()
+		var requested := 0
+		while true:
+			mutex.lock()
+			var done := stopping
+			mutex.unlock()
+			if done:
+				return
+			if requested == 0:
+				requested = Time.get_ticks_usec()
+				channel.store_8(63)
+				channel.flush()
+				OS.delay_usec(300)
+			packet.append_array(channel.get_buffer(129 - packet.size()))
+			if packet.size() < 129:
+				OS.delay_usec(1000)
+				continue
+			mutex.lock()
+			latest = packet
+			sent = requested
+			mutex.unlock()
+			packet = PackedByteArray()
+			requested = 0
+			OS.delay_usec(3000)
+
+	func close() -> void:
+		mutex.lock()
+		stopping = true
+		mutex.unlock()
+		if thread.is_started():
+			thread.wait_to_finish()
+		# EOF releases the Rust camera session even after a partial reply.
+		channel.close()
+
+var _reader: PoseReader
 var _eyes: Array[Camera3D] = []
 var _surface := ShaderMaterial.new()
 var _window: Window
 var _locked := false
-var _sent := 0
 
 func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
@@ -62,36 +115,31 @@ func _ready() -> void:
 	if _child.is_empty():
 		_fail("Could not launch the ELF-MN1 bridge.")
 		return
-	_channel = _child["stdio"]
-	_request()
-
-func _request() -> void:
-	_sent = Time.get_ticks_msec()
-	_channel.store_8(63)
-	_channel.flush()
+	_reader = PoseReader.new()
+	if _reader.open(_child["stdio"]) != OK:
+		_fail("Could not start the ELF-MN1 pose reader.")
 
 func _process(_delta: float) -> void:
-	if _channel == null:
+	if _reader == null:
 		return
 	if not OS.is_process_running(_child["pid"]):
 		var errors: FileAccess = _child["stderr"]
 		_fail("ELF-MN1 bridge exited. " + errors.get_buffer(4096).get_string_from_utf8())
 		return
-	_packet.append_array(_channel.get_buffer(129 - _packet.size()))
-	if _packet.size() < 129:
-		if Time.get_ticks_msec() - _sent > 15000:
-			_fail("ELF-MN1 bridge timed out.")
+	_reader.mutex.lock()
+	var packet := _reader.latest
+	var requested := _reader.sent
+	_reader.mutex.unlock()
+	bridge_age_usec = Time.get_ticks_usec() - requested
+	if bridge_age_usec > 15000000:
+		_fail("ELF-MN1 bridge timed out.")
 		return
-	var active := _packet[0] == 1 and Time.get_ticks_msec() - _sent <= 250
+	var active := not packet.is_empty() and packet[0] == 1 and bridge_age_usec <= 250000
 	if active:
-		var data := _packet.slice(1).to_float32_array()
-		_draw_pair(data)
+		_draw_pair(packet.slice(1).to_float32_array())
 	if active != _locked:
 		_locked = active
 		tracking_changed.emit(_locked)
-	_packet.clear()
-	if _channel != null:
-		_request()
 
 func _draw_pair(v: PackedFloat32Array) -> void:
 	var mid := Vector3(v[8], v[9], v[10])
@@ -119,13 +167,11 @@ func _fail(reason: String) -> void:
 	device_error.emit(reason)
 
 func stop() -> void:
-	var was_running := _channel != null
+	var was_running := _reader != null
 	set_process(false)
-	if _channel != null:
-		_channel.store_8(33)
-		_channel.flush()
-		_channel.close()
-		_channel = null
+	if _reader != null:
+		_reader.close()
+		_reader = null
 	_child.clear()
 	if is_instance_valid(_window):
 		_window.hide()
