@@ -1,0 +1,13 @@
+# Godot 4 desktop
+
+Use the same game world in two eye viewports and a separate native output window. The main camera and game simulation stay in the project. Tested with Godot 4.6.3 on macOS. The included node uses [nonblocking process pipes](https://docs.godotengine.org/en/stable/classes/class_os.html#class-os-method-execute-with-pipe) and [Camera3D frustums](https://docs.godotengine.org/en/stable/classes/class_camera3d.html#class-camera3d-method-set-frustum).
+
+1. Build the helper from the SDK checkout with `cargo build --release --features serial --example godot_bridge`. The executable is in `target/release/examples/` with an .exe suffix on Windows.
+2. Copy `elf_mn1.gd` and `elf_mn1.gdshader` together into your project. Add a Node3D and attach the script. Place it at the desired screen plane. Positive local Z faces the viewer. Keep its scale at one and set **Screen Height** in game units. A cube at local z = 0.2 with height 0.3 works with a screen height of 2.
+3. Set **Bridge Executable** to the built executable path. For exports, ship a platform-specific executable outside the PCK with execute permission. Set the path before adding the node to the tree, for example with `OS.get_executable_path().get_base_dir().path_join("godot_bridge")`. Include your normal signing steps for the target platform.
+4. Choose **Screen Index** using Godot's own screen order. Use an extended 3840×2160 output at 60 Hz. Keep the game window on another monitor. Disable editor game embedding if it intercepts the extra window.
+5. Add `--static` to **Bridge Arguments** for a centered 400 mm test without the camera. Remove it for live tracking. Optional command and event port names go after that flag as separate entries. Adjust **Depth** from 0 to 1 while the game runs.
+
+Connect `tracking_changed` and `device_error` for UI. The node requests poses even when the tree is paused. On stale data it stops updating the two eye textures. Call `stop()` or remove the node to close the child and camera. Create a fresh node after reconnecting a device.
+
+The helper runs as a child with private stdin/stdout, no server or network port. Each ASCII question mark requests 81 bytes. The first byte indicates validity. The remaining bytes are 20 little-endian floats containing panel width and height, left and right XYZ in millimeters, then the three vectors from `Optics::uniforms()`. Invalid snapshots contain zeros. Any other request or EOF closes the session. The bridge never sends image data. Use only your own trusted executable.

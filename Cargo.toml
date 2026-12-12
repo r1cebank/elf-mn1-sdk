@@ -1,9 +1,9 @@
 [package]
 name = "elf-mn1-sdk"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.88"
-description = "USB control, calibration and eye tracking for the Sony ELF-MN1 Spatial Reality Display"
+description = "USB control, eye tracking and glasses-free DisplayPort stereo for the Sony ELF-MN1"
 license = "MIT"
 repository = "https://github.com/r1cebank/elf-mn1-sdk"
 documentation = "https://docs.rs/elf-mn1-sdk"
@@ -16,15 +16,28 @@ include = ["src/**", "examples/**", "tests/**", "docs/**", "README.md", "LICENSE
 [features]
 default = []
 serial = ["dep:serialport"]
+gpu = ["dep:wgpu"]
+desktop = ["gpu", "serial", "dep:winit", "dep:pollster"]
 
 [dependencies]
 serialport = { version = "4.10.1", optional = true, default-features = false, features = ["usbportinfo-interface"] }
+wgpu = { version = "30.0.2", optional = true, default-features = false, features = ["std", "wgsl", "metal", "dx12", "vulkan"] }
+winit = { version = "0.30.13", optional = true }
+pollster = { version = "0.4", optional = true }
 
 [package.metadata.docs.rs]
 all-features = true
 
 [[example]]
 name = "panel"
+required-features = ["serial"]
+
+[[example]]
+name = "cubes"
+required-features = ["desktop"]
+
+[[example]]
+name = "godot_bridge"
 required-features = ["serial"]
 
 [workspace]

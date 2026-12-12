@@ -2,9 +2,29 @@
 
 An independent Rust SDK for the Sony ELF-MN1 Spatial Reality Display. Identify a panel, read its factory calibration, control brightness and audio, and get eye positions in display coordinates. No Unity, vendor runtime, or graphics API is required for USB access.
 
-The core uses only Rust's standard library. Enable `serial` for desktop port discovery and blocking serial I/O. For another transport, implement `Transport` or use the frame codec directly. Video travels over DisplayPort separately. Applications provide their own window, stereo renderer and interleaving shader.
+The core uses only Rust's standard library. Enable `serial` for desktop port discovery and blocking serial I/O. For another transport, implement `Transport` or use the frame codec directly. Video travels over DisplayPort separately. The optional desktop layer manages the second window, camera worker and stereo compositor on your existing GPU.
 
 Tested on an ELF-MN1 with firmware `01.02.00` on Apple silicon. The optional adapter has also been compile-checked for x86-64 Windows and Linux. Hardware behavior on those two platforms remains unverified. This is a community project with no Sony affiliation.
+
+## Render a game on the display
+
+The display API is on the development branch. The published 0.1.0 release covers USB, calibration and tracking. To try the new output in a Rust game, use the Git dependency below.
+
+```toml
+[dependencies]
+elf-mn1-sdk = { git = "https://github.com/r1cebank/elf-mn1-sdk.git", features = ["desktop"] }
+```
+
+[Game and WMMD integration](https://github.com/r1cebank/elf-mn1-sdk/blob/main/docs/display.md) · [Godot 4 node](https://github.com/r1cebank/elf-mn1-sdk/tree/main/examples/godot) · [Cubes app](https://github.com/r1cebank/elf-mn1-sdk/tree/main/examples/cubes)
+
+Use an extended 3840×2160 desktop at 60 Hz over USB-C DisplayPort Alt Mode. From the repository root, list screens, then replace 1 with the Sony's index. The second command reads calibration and starts the camera. Add `--static` to use a fixed viewer with the camera off.
+
+```sh
+cargo run --release --features desktop --example cubes -- --list
+cargo run --release --features desktop --example cubes -- --screen 1 --depth 0.8
+```
+
+`Display::open` accepts an existing wgpu 30 device and winit 0.30 event loop. `Display::render` supplies two cameras and two targets per callback. The `gpu` feature alone lets an engine interleave its own textures. Other graphics backends can use the dependency-free off-axis matrices, optical model and WGSL source. The independent optical model is experimental.
 
 ## Try it from a checkout
 

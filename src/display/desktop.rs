@@ -1,0 +1,208 @@
+//! A second window on the host's existing winit event loop and wgpu device.
+//! Connect USB separately with [LivePanel]. The host retains its main window.
+use super::{LivePanel, OUTPUT, StereoFrame, Viewer, gpu::StereoOutput};
+use std::{io, sync::Arc};
+use wgpu::{CurrentSurfaceTexture, Device, Queue, Surface, SurfaceConfiguration, TextureFormat};
+use winit::{event_loop::ActiveEventLoop, monitor::MonitorHandle, window::Window};
+
+/// Select the named Sony monitor or an explicit zero-based winit monitor index.
+/// Reject ambiguous names, unsupported raster sizes and non-60 Hz timings.
+pub fn select(event_loop: &ActiveEventLoop, index: Option<usize>) -> io::Result<MonitorHandle> {
+    let mut choices = event_loop
+        .available_monitors()
+        .enumerate()
+        .filter(|(i, m)| {
+            if let Some(requested) = index {
+                return *i == requested;
+            }
+            let name = m.name().unwrap_or_default().to_ascii_lowercase();
+            ["sr display mn", "elf-mn1"]
+                .iter()
+                .any(|s| name.contains(s))
+        });
+    let (_, screen) = choices.next().ok_or_else(|| {
+        io::Error::other("no named Sony monitor, list screens and select an index")
+    })?;
+    if choices.next().is_some() {
+        return Err(io::Error::other("multiple Sony monitors, select an index"));
+    }
+    let size = screen.size();
+    if [size.width, size.height] != OUTPUT
+        || screen
+            .refresh_rate_millihertz()
+            .is_some_and(|hz| hz != 0 && !(59000..=61000).contains(&hz))
+    {
+        return Err(io::Error::other(
+            "extend the Sony at 3840×2160 60 Hz without scaling",
+        ));
+    }
+    Ok(screen)
+}
+
+/// Open a borderless output without changing the desktop mode or starting USB.
+pub fn window(event_loop: &ActiveEventLoop, monitor: &MonitorHandle) -> io::Result<Arc<Window>> {
+    let attrs = Window::default_attributes()
+        .with_title("ELF-MN1")
+        .with_decorations(false)
+        .with_resizable(false)
+        .with_position(monitor.position())
+        .with_inner_size(monitor.size());
+    #[cfg(not(target_os = "macos"))]
+    let attrs = attrs.with_fullscreen(Some(winit::window::Fullscreen::Borderless(Some(
+        monitor.clone(),
+    ))));
+    #[cfg(target_os = "macos")]
+    let attrs = attrs.with_window_level(winit::window::WindowLevel::AlwaysOnTop);
+    let window = Arc::new(event_loop.create_window(attrs).map_err(io::Error::other)?);
+    #[cfg(target_os = "macos")]
+    window.set_outer_position(monitor.position());
+    window.set_cursor_visible(false);
+    Ok(window)
+}
+
+/// Result of a frame attempt. While acquiring or reacquiring a viewer the
+/// previous image stays on screen. No stale pose is passed to the callback.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Status {
+    /// Waiting for a fresh, stable eye pair.
+    Acquiring,
+    /// Surface temporarily unavailable. Try again on a later redraw.
+    Retry,
+    /// Frame sent to the presentation queue, with camera sequence number.
+    Presented(u32),
+}
+
+/// The scene callback runs once per stereo pair. Its encoder is submitted
+/// automatically after the compositor pass.
+pub struct RenderFrame<'a> {
+    /// Cameras and optical state sampled together.
+    pub view: StereoFrame,
+    /// Left then right RGBA8 unorm attachments, 1080×2160 each.
+    pub eyes: &'a [wgpu::TextureView; 2],
+    /// Record any eye-specific render passes here.
+    pub encoder: &'a mut wgpu::CommandEncoder,
+}
+
+/// A calibrated output on an existing renderer. Owns the camera until dropped.
+/// Clones lightweight GPU handles and allocates only the two eye targets and pass.
+pub struct Display {
+    camera: Viewer,
+    window: Arc<Window>,
+    surface: Surface<'static>,
+    config: SurfaceConfiguration,
+    device: Device,
+    queue: Queue,
+    output: StereoOutput,
+}
+
+impl Display {
+    /// Open the second window and start tracking from a host application.
+    /// Pass your existing event loop and GPU context. Call once from resumed.
+    pub fn open(
+        events: &ActiveEventLoop,
+        index: Option<usize>,
+        instance: &wgpu::Instance,
+        adapter: &wgpu::Adapter,
+        device: &Device,
+        queue: &Queue,
+    ) -> io::Result<Self> {
+        let screen = select(events, index)?;
+        let window = window(events, &screen)?;
+        let surface = instance
+            .create_surface(window.clone())
+            .map_err(io::Error::other)?;
+        Self::attach(LivePanel::open()?, window, surface, adapter, device, queue)
+    }
+
+    /// Attach to a 4K window and its surface. Use the same instance/adapter as
+    /// your engine. All resources stay on the supplied GPU and queue.
+    pub fn attach(
+        camera: impl Into<Viewer>,
+        window: Arc<Window>,
+        surface: Surface<'static>,
+        adapter: &wgpu::Adapter,
+        device: &Device,
+        queue: &Queue,
+    ) -> io::Result<Self> {
+        let mut config = surface
+            .get_default_config(adapter, OUTPUT[0], OUTPUT[1])
+            .ok_or_else(|| io::Error::other("GPU cannot present to this display"))?;
+        config.format = surface
+            .get_capabilities(adapter)
+            .formats
+            .into_iter()
+            .find(|f| matches!(f, TextureFormat::Bgra8Unorm | TextureFormat::Rgba8Unorm))
+            .ok_or_else(|| io::Error::other("no SDR unorm surface"))?;
+        config.present_mode = wgpu::PresentMode::Fifo;
+        config.desired_maximum_frame_latency = 1;
+        let output = StereoOutput::new(device, config.format)?;
+        surface.configure(device, &config);
+        Ok(Self {
+            camera: camera.into(),
+            window,
+            surface,
+            config,
+            device: device.clone(),
+            queue: queue.clone(),
+            output,
+        })
+    }
+    /// Output window for redraw requests and event routing.
+    pub fn window(&self) -> &Window {
+        &self.window
+    }
+    /// Render using the latest tracked cameras. Depth ranges from zero (mono)
+    /// to one (measured baseline). Skip drawing on tracking loss or occlusion.
+    pub fn render(&self, depth: f32, draw: impl FnOnce(RenderFrame<'_>)) -> io::Result<Status> {
+        use CurrentSurfaceTexture::*;
+        let size = self.window.inner_size();
+        if size.width == 0 || size.height == 0 {
+            return Ok(Status::Retry);
+        }
+        if [size.width, size.height] != OUTPUT {
+            return Err(io::Error::other(
+                "output changed, expected physical 3840×2160",
+            ));
+        }
+        if self.camera.frame()?.is_none() {
+            return Ok(Status::Acquiring);
+        }
+        let (image, resize) = match self.surface.get_current_texture() {
+            Success(image) => (image, false),
+            Suboptimal(image) => (image, true),
+            Timeout | Occluded => return Ok(Status::Retry),
+            Outdated => {
+                self.surface.configure(&self.device, &self.config);
+                return Ok(Status::Retry);
+            }
+            Lost | Validation => {
+                return Err(io::Error::other(
+                    "display surface lost, reattach the display",
+                ));
+            }
+        };
+        let Some(frame) = self.camera.frame()? else {
+            return Ok(Status::Acquiring);
+        };
+        let view = frame.with_depth(depth)?;
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        draw(RenderFrame {
+            view,
+            eyes: self.output.eyes(),
+            encoder: &mut encoder,
+        });
+        self.output
+            .encode(&self.queue, &mut encoder, &image.texture, view.optics)?;
+        self.queue.submit([encoder.finish()]);
+        self.window.pre_present_notify();
+        self.queue.present(image);
+        if resize {
+            self.surface.configure(&self.device, &self.config);
+        }
+        Ok(Status::Presented(view.sequence))
+    }
+    /// Close the camera and output and report USB shutdown errors.
+    pub fn close(self) -> io::Result<()> {
+        self.camera.stop()
+    }
+}

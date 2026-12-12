@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.0 (unreleased)
+
+- DisplayPort stereo cameras, depth adjustment, a CPU lens model and independent WGSL compositor.
+- Optional background USB tracking, wgpu 30 pass and winit 0.30 presentation window.
+- Cargo cubes example, WMMD integration guide and Godot 4 node with a private process bridge.
+
 ## 0.1.0 (2026-12-12)
 
 - Searchable offline catalog of 76 discovered USB requests, with evidence and arguments.

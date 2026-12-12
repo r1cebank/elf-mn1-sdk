@@ -18,6 +18,18 @@ pub struct PanelPose {
     pub frame: u32,
 }
 
+impl PanelPose {
+    /// Synthetic centered viewer in millimeters, for static diagnostics.
+    /// Use a positive viewing distance and positive interpupillary distance.
+    pub fn centered(distance: f32, ipd: f32) -> Self {
+        Self {
+            left_mm: [-ipd * 0.5, 0., distance],
+            right_mm: [ipd * 0.5, 0., distance],
+            frame: 0,
+        }
+    }
+}
+
 /// Map a raw eye pair to panel coordinates and apply the live renderer's
 /// geometric validity checks. This checks one sample, not its freshness.
 pub fn calibrated_pose(calibration: &Calibration, pose: EyePose) -> Option<PanelPose> {
@@ -110,6 +122,11 @@ impl<'a, T: Transport> TrackingSession<'a, T> {
             }
         }
         Err(io::ErrorKind::TimedOut.into())
+    }
+
+    /// Read the panel temperature between samples while keeping ownership of the camera.
+    pub fn temperature(&mut self) -> io::Result<f32> {
+        self.control.temperature()
     }
 
     /// Eye records consumed by this session, including invalid eye pairs.
