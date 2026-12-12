@@ -1,0 +1,30 @@
+[package]
+name = "elf-mn1-sdk"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+description = "USB control, calibration and eye tracking for the Sony ELF-MN1 Spatial Reality Display"
+license = "MIT"
+repository = "https://github.com/r1cebank/elf-mn1-sdk"
+documentation = "https://docs.rs/elf-mn1-sdk"
+authors = ["kari_mikumao"]
+readme = "README.md"
+keywords = ["sony", "elf-mn1", "eye-tracking", "stereo", "serial"]
+categories = ["hardware-support", "multimedia"]
+include = ["src/**", "examples/**", "tests/**", "docs/**", "README.md", "LICENSE", "CHANGELOG.md", "Cargo.toml", "Cargo.lock"]
+
+[features]
+default = []
+serial = ["dep:serialport"]
+
+[dependencies]
+serialport = { version = "4.10.1", optional = true, default-features = false, features = ["usbportinfo-interface"] }
+
+[package.metadata.docs.rs]
+all-features = true
+
+[[example]]
+name = "panel"
+required-features = ["serial"]
+
+[workspace]
