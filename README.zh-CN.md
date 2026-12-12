@@ -69,7 +69,8 @@ fn prepare(frame: StereoFrame, ipd_mm: Option<f32>) -> std::io::Result<StereoFra
         guard_cycles: 0.045,
         ipd_mm,
         ..Default::default()
-    }.apply(frame)
+    }
+    .apply(frame)
 }
 ```
 
@@ -88,43 +89,61 @@ cargo run --features serial --example panel -- track
 
 前三条命令可以离线运行。最后一条会启动摄像头并跟踪 5 秒。如果系统没有提供接口编号，请先确认端口用途，再在 `info` 或 `track` 后依次填写命令端口和通知端口。
 
+下面两个示例使用 SDK 自身的功能开关。如果已在自己的应用中启用 SDK 的 `serial` 功能，只需复制第一个 `fn main()` 及其函数体，省略 `#[cfg]` 行。
+
 ### 读取校准数据
 
 ```rust,no_run
-# #[cfg(feature = "serial")]
-# fn main() -> std::io::Result<()> {
-use elf_mn1_sdk::{Calibration, serial::{discover, Ports}};
+#[cfg(feature = "serial")]
+fn main() -> std::io::Result<()> {
+    use elf_mn1_sdk::{
+        Calibration,
+        serial::{Ports, discover},
+    };
 
-let ports = Ports::from_ports(&discover()?)?;
-let mut panel = ports.connect()?;
-let calibration = Calibration::parse(&panel.calibration()?)?;
-println!("Firmware {}. Panel size {:?} mm.", panel.firmware_version()?, calibration.panel_size);
-# Ok(())
-# }
-# #[cfg(not(feature = "serial"))]
-# fn main() {}
+    let ports = Ports::from_ports(&discover()?)?;
+    let mut panel = ports.connect()?;
+    let calibration = Calibration::parse(&panel.calibration()?)?;
+    println!(
+        "Firmware {}. Panel size {:?} mm.",
+        panel.firmware_version()?,
+        calibration.panel_size
+    );
+    Ok(())
+}
+
+#[cfg(not(feature = "serial"))]
+fn main() {}
 ```
 
 ### 读取一帧双眼位置
 
 ```rust,no_run
-# #[cfg(feature = "serial")]
-# fn main() -> std::io::Result<()> {
-use elf_mn1_sdk::{Calibration, Link, TrackingSession, serial::{discover, Ports, Serial}};
-use std::time::{Duration, Instant};
+#[cfg(feature = "serial")]
+fn main() -> std::io::Result<()> {
+    use elf_mn1_sdk::{
+        Calibration, Link, TrackingSession,
+        serial::{Ports, Serial, discover},
+    };
+    use std::time::{Duration, Instant};
 
-let ports = Ports::from_ports(&discover()?)?;
-let mut panel = ports.connect()?;
-let calibration = Calibration::parse(&panel.calibration()?)?;
-let mut events = Link::new(Serial::open(&ports.notifications)?);
-let mut session = TrackingSession::start(&mut panel)?;
-let pose = session.next_pose(&mut events, &calibration, Instant::now() + Duration::from_secs(3))?;
-println!("Left {:?} mm, right {:?} mm", pose.left_mm, pose.right_mm);
-session.stop()?;
-# Ok(())
-# }
-# #[cfg(not(feature = "serial"))]
-# fn main() {}
+    let ports = Ports::from_ports(&discover()?)?;
+    let mut panel = ports.connect()?;
+    let calibration = Calibration::parse(&panel.calibration()?)?;
+    let mut events = Link::new(Serial::open(&ports.notifications)?);
+    let mut session = TrackingSession::start(&mut panel)?;
+    let pose = session.next_pose(
+        &mut events,
+        &calibration,
+        Instant::now() + Duration::from_secs(3),
+    )?;
+    println!("Left {:?} mm, right {:?} mm", pose.left_mm, pose.right_mm);
+    session.stop()?;
+    Ok(())
+}
+
+#[cfg(not(feature = "serial"))]
+fn main() {}
 ```
 
 暂停游戏时也要继续接收通知。`LivePanel` 在后台线程中完成这项工作。自行管理会话时，轮询会每隔 60 秒刷新一次状态。如果暂停轮询，请定期调用 `keep_alive()`。在实测固件上，约 75 秒没有刷新就会停止传输。调用 `stop()` 可以检查关闭会话时的错误。
@@ -145,11 +164,13 @@ fn identify<T: Transport>(port: T) -> io::Result<String> {
 ### 命令目录
 
 ```rust
-use elf_mn1_sdk::commands::{lookup, Evidence};
+use elf_mn1_sdk::commands::{Evidence, lookup};
 
-let brightness = lookup(0x0f, 0).unwrap();
-assert_eq!(brightness.reply_len, Some(1));
-assert_eq!(lookup(0x29, 0).unwrap().evidence, Evidence::Silent);
+fn main() {
+    let brightness = lookup(0x0f, 0).unwrap();
+    assert_eq!(brightness.reply_len, Some(1));
+    assert_eq!(lookup(0x29, 0).unwrap().evidence, Evidence::Silent);
+}
 ```
 
 目录包含 46 个命令项、76 种请求形式。实测固件对 40 种读取请求中的 14 种有响应，另外 26 种没有响应。4 种写入请求获得了确认，其余 32 种仅有主机端分析记录。查询目录不会向设备发送任何请求。SDK 不提供固件更新、重置或更改启动模式的接口。

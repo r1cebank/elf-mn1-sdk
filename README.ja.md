@@ -69,7 +69,8 @@ fn prepare(frame: StereoFrame, ipd_mm: Option<f32>) -> std::io::Result<StereoFra
         guard_cycles: 0.045,
         ipd_mm,
         ..Default::default()
-    }.apply(frame)
+    }
+    .apply(frame)
 }
 ```
 
@@ -88,43 +89,61 @@ cargo run --features serial --example panel -- track
 
 最初の 3 つは実機なしで動作します。最後のコマンドは 5 秒間追跡します。OS からインターフェース番号を取得できない場合は、ポートの役割を確認し、`info` または `track` の後にコマンド用、通知用の順で指定します。
 
+以下の 2 例では SDK 側の機能フラグを使っています。別のアプリで SDK の `serial` 機能を有効にしている場合は、`#[cfg]` の行を除き、最初の `fn main()` とその本体だけをコピーしてください。
+
 ### 補正データを読み込む
 
 ```rust,no_run
-# #[cfg(feature = "serial")]
-# fn main() -> std::io::Result<()> {
-use elf_mn1_sdk::{Calibration, serial::{discover, Ports}};
+#[cfg(feature = "serial")]
+fn main() -> std::io::Result<()> {
+    use elf_mn1_sdk::{
+        Calibration,
+        serial::{Ports, discover},
+    };
 
-let ports = Ports::from_ports(&discover()?)?;
-let mut panel = ports.connect()?;
-let calibration = Calibration::parse(&panel.calibration()?)?;
-println!("Firmware {}. Panel size {:?} mm.", panel.firmware_version()?, calibration.panel_size);
-# Ok(())
-# }
-# #[cfg(not(feature = "serial"))]
-# fn main() {}
+    let ports = Ports::from_ports(&discover()?)?;
+    let mut panel = ports.connect()?;
+    let calibration = Calibration::parse(&panel.calibration()?)?;
+    println!(
+        "Firmware {}. Panel size {:?} mm.",
+        panel.firmware_version()?,
+        calibration.panel_size
+    );
+    Ok(())
+}
+
+#[cfg(not(feature = "serial"))]
+fn main() {}
 ```
 
 ### 両眼の位置を一度取得する
 
 ```rust,no_run
-# #[cfg(feature = "serial")]
-# fn main() -> std::io::Result<()> {
-use elf_mn1_sdk::{Calibration, Link, TrackingSession, serial::{discover, Ports, Serial}};
-use std::time::{Duration, Instant};
+#[cfg(feature = "serial")]
+fn main() -> std::io::Result<()> {
+    use elf_mn1_sdk::{
+        Calibration, Link, TrackingSession,
+        serial::{Ports, Serial, discover},
+    };
+    use std::time::{Duration, Instant};
 
-let ports = Ports::from_ports(&discover()?)?;
-let mut panel = ports.connect()?;
-let calibration = Calibration::parse(&panel.calibration()?)?;
-let mut events = Link::new(Serial::open(&ports.notifications)?);
-let mut session = TrackingSession::start(&mut panel)?;
-let pose = session.next_pose(&mut events, &calibration, Instant::now() + Duration::from_secs(3))?;
-println!("Left {:?} mm, right {:?} mm", pose.left_mm, pose.right_mm);
-session.stop()?;
-# Ok(())
-# }
-# #[cfg(not(feature = "serial"))]
-# fn main() {}
+    let ports = Ports::from_ports(&discover()?)?;
+    let mut panel = ports.connect()?;
+    let calibration = Calibration::parse(&panel.calibration()?)?;
+    let mut events = Link::new(Serial::open(&ports.notifications)?);
+    let mut session = TrackingSession::start(&mut panel)?;
+    let pose = session.next_pose(
+        &mut events,
+        &calibration,
+        Instant::now() + Duration::from_secs(3),
+    )?;
+    println!("Left {:?} mm, right {:?} mm", pose.left_mm, pose.right_mm);
+    session.stop()?;
+    Ok(())
+}
+
+#[cfg(not(feature = "serial"))]
+fn main() {}
 ```
 
 ゲームを一時停止しても通知の受信を続けてください。`LivePanel` は専用スレッドで受信します。手動でセッションを管理する場合、ポーリング中は 60 秒ごとに状態を更新します。ポーリングを止める場合は `keep_alive()` を呼び出してください。検証したファームウェアでは更新しないと約 75 秒で配信が止まりました。終了時のエラーを確認するには `stop()` を呼び出します。
@@ -145,11 +164,13 @@ CDC チャンネルごとに別のリンクを用意し、読み取り期限と�
 ### コマンド一覧
 
 ```rust
-use elf_mn1_sdk::commands::{lookup, Evidence};
+use elf_mn1_sdk::commands::{Evidence, lookup};
 
-let brightness = lookup(0x0f, 0).unwrap();
-assert_eq!(brightness.reply_len, Some(1));
-assert_eq!(lookup(0x29, 0).unwrap().evidence, Evidence::Silent);
+fn main() {
+    let brightness = lookup(0x0f, 0).unwrap();
+    assert_eq!(brightness.reply_len, Some(1));
+    assert_eq!(lookup(0x29, 0).unwrap().evidence, Evidence::Silent);
+}
 ```
 
 46 項目、76 種類の要求を収録しています。検証した実機では読み取り 40 種類のうち 14 種類が応答し、26 種類は応答しませんでした。書き込み 4 種類で応答を確認し、残りの 32 種類はホスト側の解析結果として記載しています。一覧の検索では通信は発生しません。ファームウェア更新、初期化、ブートモード変更の API は提供していません。

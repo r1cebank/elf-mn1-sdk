@@ -69,7 +69,8 @@ fn prepare(frame: StereoFrame, ipd_mm: Option<f32>) -> std::io::Result<StereoFra
         guard_cycles: 0.045,
         ipd_mm,
         ..Default::default()
-    }.apply(frame)
+    }
+    .apply(frame)
 }
 ```
 
@@ -88,43 +89,61 @@ cargo run --features serial --example panel -- track
 
 The first three commands run offline. The last starts tracking for five seconds. If the OS omits interface numbers, pass the command port then the notification port after `info` or `track`. Check roles before opening ports.
 
+The next two examples use the SDK’s own feature flags. In a separate app with the SDK’s `serial` feature enabled, copy only the first `fn main()` and its body, omitting the `#[cfg]` lines.
+
 ### Read calibration
 
 ```rust,no_run
-# #[cfg(feature = "serial")]
-# fn main() -> std::io::Result<()> {
-use elf_mn1_sdk::{Calibration, serial::{discover, Ports}};
+#[cfg(feature = "serial")]
+fn main() -> std::io::Result<()> {
+    use elf_mn1_sdk::{
+        Calibration,
+        serial::{Ports, discover},
+    };
 
-let ports = Ports::from_ports(&discover()?)?;
-let mut panel = ports.connect()?;
-let calibration = Calibration::parse(&panel.calibration()?)?;
-println!("Firmware {}. Panel size {:?} mm.", panel.firmware_version()?, calibration.panel_size);
-# Ok(())
-# }
-# #[cfg(not(feature = "serial"))]
-# fn main() {}
+    let ports = Ports::from_ports(&discover()?)?;
+    let mut panel = ports.connect()?;
+    let calibration = Calibration::parse(&panel.calibration()?)?;
+    println!(
+        "Firmware {}. Panel size {:?} mm.",
+        panel.firmware_version()?,
+        calibration.panel_size
+    );
+    Ok(())
+}
+
+#[cfg(not(feature = "serial"))]
+fn main() {}
 ```
 
 ### Read one eye pair
 
 ```rust,no_run
-# #[cfg(feature = "serial")]
-# fn main() -> std::io::Result<()> {
-use elf_mn1_sdk::{Calibration, Link, TrackingSession, serial::{discover, Ports, Serial}};
-use std::time::{Duration, Instant};
+#[cfg(feature = "serial")]
+fn main() -> std::io::Result<()> {
+    use elf_mn1_sdk::{
+        Calibration, Link, TrackingSession,
+        serial::{Ports, Serial, discover},
+    };
+    use std::time::{Duration, Instant};
 
-let ports = Ports::from_ports(&discover()?)?;
-let mut panel = ports.connect()?;
-let calibration = Calibration::parse(&panel.calibration()?)?;
-let mut events = Link::new(Serial::open(&ports.notifications)?);
-let mut session = TrackingSession::start(&mut panel)?;
-let pose = session.next_pose(&mut events, &calibration, Instant::now() + Duration::from_secs(3))?;
-println!("Left {:?} mm, right {:?} mm", pose.left_mm, pose.right_mm);
-session.stop()?;
-# Ok(())
-# }
-# #[cfg(not(feature = "serial"))]
-# fn main() {}
+    let ports = Ports::from_ports(&discover()?)?;
+    let mut panel = ports.connect()?;
+    let calibration = Calibration::parse(&panel.calibration()?)?;
+    let mut events = Link::new(Serial::open(&ports.notifications)?);
+    let mut session = TrackingSession::start(&mut panel)?;
+    let pose = session.next_pose(
+        &mut events,
+        &calibration,
+        Instant::now() + Duration::from_secs(3),
+    )?;
+    println!("Left {:?} mm, right {:?} mm", pose.left_mm, pose.right_mm);
+    session.stop()?;
+    Ok(())
+}
+
+#[cfg(not(feature = "serial"))]
+fn main() {}
 ```
 
 For games, keep draining notifications during pauses. `LivePanel` handles this on a worker. With a manual session, polling refreshes status every 60 seconds. Call `keep_alive()` if you stop polling. The tested firmware stops streaming after about 75 seconds without refresh. Call `stop()` to report cleanup errors.
@@ -145,11 +164,13 @@ Use one link per CDC channel. Implement deadline-aware reads and complete writes
 ### Command catalog
 
 ```rust
-use elf_mn1_sdk::commands::{lookup, Evidence};
+use elf_mn1_sdk::commands::{Evidence, lookup};
 
-let brightness = lookup(0x0f, 0).unwrap();
-assert_eq!(brightness.reply_len, Some(1));
-assert_eq!(lookup(0x29, 0).unwrap().evidence, Evidence::Silent);
+fn main() {
+    let brightness = lookup(0x0f, 0).unwrap();
+    assert_eq!(brightness.reply_len, Some(1));
+    assert_eq!(lookup(0x29, 0).unwrap().evidence, Evidence::Silent);
+}
 ```
 
 The catalog covers 76 request forms across 46 items. Of 40 reads, 14 replied and 26 were silent on the tested firmware. Four writes were acknowledged. The other 32 writes are host evidence. Catalog lookup sends nothing. The SDK does not expose firmware update, reset or boot-mode setters.
