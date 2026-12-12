@@ -8,22 +8,48 @@ use elf_mn1_sdk::{
 use std::io::{self, Read, Write};
 
 fn main() -> io::Result<()> {
-    let args: Vec<_> = std::env::args().skip(1).collect();
+    let mut fixed = false;
+    let mut stabilize = true;
+    let mut lead_ms = 0u64;
+    let mut names = Vec::new();
+    let mut args = std::env::args().skip(1);
+    while let Some(option) = args.next() {
+        match option.as_str() {
+            "--static" => fixed = true,
+            "--raw" => stabilize = false,
+            "--lead-ms" => {
+                lead_ms = args
+                    .next()
+                    .and_then(|s| s.parse().ok())
+                    .filter(|&n| n <= 60)
+                    .ok_or_else(|| io::Error::other("expected lead between 0 and 60 ms"))?
+            }
+            _ if option.starts_with('-') => return Err(io::Error::other("unknown bridge option")),
+            _ => names.push(option),
+        }
+    }
     let mut input = io::stdin().lock();
     let mut request = [0];
     if input.read(&mut request)? == 0 || request[0] != b'?' {
         return Ok(());
     }
-    let fixed = args.first().is_some_and(|v| v == "--static");
-    let ports = match &args[usize::from(fixed)..] {
+    let ports = match names.as_slice() {
         [] => Ports::from_ports(&discover()?)?,
         [cmd, events] => Ports {
             command: cmd.clone(),
             notifications: events.clone(),
         },
-        _ => return Err(io::Error::other("expected [--static] [COMMAND EVENTS]")),
+        _ => {
+            return Err(io::Error::other(
+                "expected [--static] [--raw] [--lead-ms N] [COMMAND EVENTS]",
+            ));
+        }
     };
-    let panel = Viewer::connect(ports, fixed.then_some(PanelPose::centered(400., 64.)))?;
+    let mut panel = Viewer::connect(ports, fixed.then_some(PanelPose::centered(400., 64.)))?;
+    if let Viewer::Tracked(live) = &mut panel {
+        live.set_stabilization(stabilize);
+        live.set_prediction(std::time::Duration::from_millis(lead_ms));
+    }
     let mut output = io::stdout().lock();
     loop {
         let mut packet = [0u8; 129];

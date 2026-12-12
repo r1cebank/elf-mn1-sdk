@@ -1,6 +1,6 @@
 //! A second window on the host's existing winit event loop and wgpu device.
 //! Connect USB separately with [LivePanel]. The host retains its main window.
-use super::{LivePanel, OUTPUT, StereoFrame, Viewer, gpu::StereoOutput};
+use super::{LivePanel, OUTPUT, StereoFrame, StereoSettings, Viewer, gpu::StereoOutput};
 use std::{io, sync::Arc};
 use wgpu::{CurrentSurfaceTexture, Device, Queue, Surface, SurfaceConfiguration, TextureFormat};
 use winit::{event_loop::ActiveEventLoop, monitor::MonitorHandle, window::Window};
@@ -158,6 +158,15 @@ impl Display {
         self.guard = width;
         Ok(())
     }
+    /// Change stabilization or prediction without reopening the display.
+    /// A fixed-pose viewer has no tracking worker.
+    pub fn tracking_mut(&mut self) -> Option<&mut LivePanel> {
+        match &mut self.camera {
+            Viewer::Tracked(live) => Some(live),
+            Viewer::Fixed(_) => None,
+        }
+    }
+
     /// Output window for redraw requests and event routing.
     pub fn window(&self) -> &Window {
         &self.window
@@ -165,6 +174,24 @@ impl Display {
     /// Render using the latest tracked cameras. Depth ranges from zero (mono)
     /// to one (measured baseline). Skip drawing on tracking loss or occlusion.
     pub fn render(&self, depth: f32, draw: impl FnOnce(RenderFrame<'_>)) -> io::Result<Status> {
+        self.render_with(
+            StereoSettings {
+                depth,
+                guard_cycles: self.guard,
+                ..Default::default()
+            },
+            draw,
+        )
+    }
+
+    /// Use explicit settings for this frame, including the guard. The guard
+    /// configured by [Self::set_guard] applies only to [Self::render].
+    pub fn render_with(
+        &self,
+        settings: StereoSettings,
+        draw: impl FnOnce(RenderFrame<'_>),
+    ) -> io::Result<Status> {
+        settings.validate()?;
         use CurrentSurfaceTexture::*;
         let size = self.window.inner_size();
         if size.width == 0 || size.height == 0 {
@@ -199,8 +226,7 @@ impl Display {
             },
             Viewer::Fixed(view) => (*view, std::time::Duration::ZERO),
         };
-        let mut view = frame.with_depth(depth)?;
-        view.optics = view.optics.with_guard(self.guard)?;
+        let view = settings.apply(frame)?;
         let mut encoder = self.device.create_command_encoder(&Default::default());
         draw(RenderFrame {
             view,

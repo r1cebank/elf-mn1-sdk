@@ -3,3 +3,7 @@
 *.rx.bin
 *.tx.bin
 /captures/
+/examples/godot/.godot/
+/examples/godot/*.uid
+/examples/godot/godot_bridge
+/examples/godot/godot_bridge.exe

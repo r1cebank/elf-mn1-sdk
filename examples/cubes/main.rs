@@ -3,7 +3,7 @@ mod scene;
 use elf_mn1_sdk::{
     PanelPose,
     display::{
-        Viewer,
+        StereoSettings, Viewer,
         desktop::{self, Display, Status},
     },
     serial::{Ports, discover},
@@ -27,9 +27,8 @@ struct App {
     screen: Option<usize>,
     ports: Option<Ports>,
     duration: Option<Duration>,
-    depth: f32,
+    settings: StereoSettings,
     lead_ms: u64,
-    guard: f32,
     mono: bool,
     fixed: bool,
     raw: bool,
@@ -121,12 +120,11 @@ impl App {
             live.set_prediction(Duration::from_millis(self.lead_ms));
             eprintln!(
                 "Depth {}, motion prediction {} ms",
-                self.depth, self.lead_ms
+                self.settings.depth, self.lead_ms
             );
         }
-        let mut display = Display::attach(camera, window, surface, &adapter, &device, &queue)?;
-        display.set_guard(self.guard)?;
-        eprintln!("Optical guard {} cycles", self.guard);
+        let display = Display::attach(camera, window, surface, &adapter, &device, &queue)?;
+        eprintln!("Optical guard {} cycles", self.settings.guard_cycles);
         let now = Instant::now();
         eprintln!(
             "{} on {:?}, {:?} via {:?}. Face the display. Space toggles mono, Esc closes.",
@@ -223,8 +221,11 @@ impl ApplicationHandler for App {
                     return;
                 };
 
-                let depth = if self.mono { 0. } else { self.depth };
-                match r.display.render(depth, |frame| {
+                let mut settings = self.settings;
+                if self.mono {
+                    settings.depth = 0.;
+                }
+                match r.display.render_with(settings, |frame| {
                     Stats::add(&mut r.timing.ages, frame.pose_age);
                     let now = Instant::now();
                     if r.visible {
@@ -258,8 +259,11 @@ impl ApplicationHandler for App {
 }
 fn main() -> Result<()> {
     let mut app = App {
-        depth: 0.8,
-        guard: 0.045,
+        settings: StereoSettings {
+            depth: 0.8,
+            guard_cycles: 0.045,
+            ..Default::default()
+        },
         lead_ms: 0,
         ..Default::default()
     };
@@ -279,25 +283,23 @@ fn main() -> Result<()> {
                 })
             }
             "--lead-ms" => app.lead_ms = value()?.parse()?,
-            "--guard" => app.guard = value()?.parse()?,
-            "--depth" => app.depth = value()?.parse()?,
+            "--ipd-mm" => app.settings.ipd_mm = Some(value()?.parse()?),
+            "--phase" => app.settings.phase_offset_cycles = value()?.parse()?,
+            "--gain" => app.settings.leakage_gain = Some(value()?.parse()?),
+            "--guard" => app.settings.guard_cycles = value()?.parse()?,
+            "--depth" => app.settings.depth = value()?.parse()?,
             "--help" | "-h" => {
                 println!(
-                    "cubes [--list] [--static] [--raw] [--screen INDEX] [--ports COMMAND EVENTS] [--depth 0..1] [--guard 0..0.1] [--lead-ms 0..60] [--seconds N]"
+                    "cubes [--list] [--static] [--raw] [--screen INDEX] [--ports COMMAND EVENTS] [--depth 0..1] [--ipd-mm 25..100] [--phase -0.5..0.5] [--gain 0..1] [--guard 0..0.1] [--lead-ms 0..60] [--seconds N]"
                 );
                 return Ok(());
             }
             _ => return Err(format!("unknown option {option}").into()),
         }
     }
-    if !(0.0..=0.1).contains(&app.guard) {
-        return Err("expected guard between 0 and 0.1".into());
-    }
+    app.settings.validate()?;
     if app.lead_ms > 60 {
         return Err("expected lead between 0 and 60 ms".into());
-    }
-    if !(0.0..=1.).contains(&app.depth) {
-        return Err("expected depth between 0 and 1".into());
     }
     EventLoop::new()?.run_app(&mut app)?;
     if let Some(e) = app.error {

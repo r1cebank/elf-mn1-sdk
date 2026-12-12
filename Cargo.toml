@@ -11,7 +11,13 @@ authors = ["kari_mikumao"]
 readme = "README.md"
 keywords = ["sony", "elf-mn1", "eye-tracking", "stereo", "serial"]
 categories = ["hardware-support", "multimedia"]
-include = ["src/**", "examples/**", "tests/**", "docs/**", "README.md", "LICENSE", "CHANGELOG.md", "Cargo.toml", "Cargo.lock"]
+include = [
+    "src/**", "tests/**", "docs/**", "examples/*.rs", "examples/cubes/*",
+    "examples/godot/*.gd", "examples/godot/*.gdshader", "examples/godot/*.tscn",
+    "examples/godot/project.godot", "examples/godot/README.md", "examples/macos/*",
+    "README.md", "README.ja.md", "README.zh-CN.md", "LICENSE", "CHANGELOG.md",
+    "Cargo.toml", "Cargo.lock",
+]
 
 [features]
 default = []

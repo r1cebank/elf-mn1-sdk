@@ -196,6 +196,104 @@ impl StereoFrame {
     }
 }
 
+/// Per-viewer settings for a single frame. Apply to a fresh [StereoFrame]
+/// each time. Defaults keep the tracked separation and calibrated optics.
+///
+/// ```
+/// use elf_mn1_sdk::display::StereoSettings;
+/// let options = StereoSettings { depth: 0.8, guard_cycles: 0.045, ..Default::default() };
+/// options.validate().unwrap();
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StereoSettings {
+    /// Scale the selected baseline around the midpoint, 0 (mono) to 1.
+    pub depth: f32,
+    /// Total interpupillary distance in mm, or None to use measured eye positions.
+    pub ipd_mm: Option<f32>,
+    /// Optical guard width in lens cycles from 0 to 0.1.
+    pub guard_cycles: f32,
+    /// Signed offset added to the phase origin in cycles, from -0.5 to 0.5.
+    pub phase_offset_cycles: f32,
+    /// Override symmetric color compensation (0 disables it, 1 is maximum).
+    /// None keeps the calibration model's gain.
+    pub leakage_gain: Option<f32>,
+}
+
+impl Default for StereoSettings {
+    fn default() -> Self {
+        Self {
+            depth: 1.,
+            ipd_mm: None,
+            guard_cycles: 0.,
+            phase_offset_cycles: 0.,
+            leakage_gain: None,
+        }
+    }
+}
+
+impl StereoSettings {
+    /// Check UI or configuration values before opening any devices.
+    pub fn validate(&self) -> io::Result<()> {
+        let check = |valid, message| {
+            if valid {
+                Ok(())
+            } else {
+                Err(io::Error::new(io::ErrorKind::InvalidInput, message))
+            }
+        };
+        check((0.0..=1.).contains(&self.depth), "depth must be 0..=1")?;
+        check(
+            self.ipd_mm.is_none_or(|v| (25.0..=100.).contains(&v)),
+            "IPD must be 25..=100 mm",
+        )?;
+        check(
+            (-0.5..=0.5).contains(&self.phase_offset_cycles),
+            "phase offset must be -0.5..=0.5 cycles",
+        )?;
+        check(
+            self.leakage_gain.is_none_or(|v| (0.0..=1.).contains(&v)),
+            "leakage gain must be 0..=1",
+        )?;
+        validate_guard(self.guard_cycles)
+    }
+
+    /// Preserve the tracked midpoint and eye axis. Apply the optional total
+    /// separation before depth scaling. Optical overrides affect only this copy.
+    pub fn apply(self, mut frame: StereoFrame) -> io::Result<StereoFrame> {
+        self.validate()?;
+        if let Some(mm) = self.ipd_mm {
+            let [l, r] = frame.cameras;
+            let axis: [f32; 3] = std::array::from_fn(|k| r.eye_mm[k] - l.eye_mm[k]);
+            let length = axis.iter().map(|v| v * v).sum::<f32>().sqrt();
+            if !length.is_finite() || axis[0] <= 0. || length <= f32::EPSILON {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "expected a valid eye axis before depth scaling",
+                ));
+            }
+            for (camera, sign) in frame.cameras.iter_mut().zip([-1., 1.]) {
+                camera.eye_mm = std::array::from_fn(|i| {
+                    frame.optics.0[0][i] + sign * 0.5 * mm * self.depth * (axis[i] / length)
+                });
+                if camera.eye_mm[2] <= 0. {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "virtual eye behind panel",
+                    ));
+                }
+            }
+        } else if self.depth != 1. {
+            frame = frame.with_depth(self.depth)?;
+        }
+        frame.optics.0[2][1] += self.phase_offset_cycles;
+        if let Some(gain) = self.leakage_gain {
+            frame.optics.0[2][3] = gain;
+        }
+        frame.optics = frame.optics.with_guard(self.guard_cycles)?;
+        Ok(frame)
+    }
+}
+
 /// Six padded vectors, shared by the CPU reference and GPU compositors.
 #[derive(Clone, Copy, Debug)]
 pub struct Optics([[f32; 4]; 6]);

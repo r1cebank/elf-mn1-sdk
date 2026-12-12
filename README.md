@@ -1,63 +1,94 @@
 # elf-mn1-sdk
 
-An independent Rust SDK for the Sony ELF-MN1 Spatial Reality Display. Identify a panel, read its factory calibration, control brightness and audio, and get eye positions in display coordinates. No Unity, vendor runtime, or graphics API is required for USB access.
+[English](https://github.com/r1cebank/elf-mn1-sdk/blob/main/README.md) · [日本語](https://github.com/r1cebank/elf-mn1-sdk/blob/main/README.ja.md) · [简体中文](https://github.com/r1cebank/elf-mn1-sdk/blob/main/README.zh-CN.md)
 
-The core uses only Rust's standard library. Enable `serial` for desktop port discovery and blocking serial I/O. For another transport, implement `Transport` or use the frame codec directly. Video travels over DisplayPort separately. The optional desktop layer manages the second window, camera worker and stereo compositor on your existing GPU.
+Build glasses-free 3D for Sony’s ELF-MN1 in Rust, Godot or your own renderer. The SDK reads panel calibration, tracks the viewer over USB and combines two eye images for DisplayPort output. No Unity or Sony runtime is required.
 
-Tested on an ELF-MN1 with firmware `01.02.00` on Apple silicon. The optional adapter has also been compile-checked for x86-64 Windows and Linux. Hardware behavior on those two platforms remains unverified. This is a community project with no Sony affiliation.
+[API](https://docs.rs/elf-mn1-sdk) · [Game and WMMD guide](https://github.com/r1cebank/elf-mn1-sdk/blob/main/docs/display.md) · [macOS project](https://github.com/r1cebank/elf-mn1-sdk/tree/main/examples/macos) · [Godot project](https://github.com/r1cebank/elf-mn1-sdk/tree/main/examples/godot) · [USB protocol](https://github.com/r1cebank/elf-mn1-sdk/blob/main/docs/protocol.md)
 
-## Render a game on the display
+<img src="https://raw.githubusercontent.com/r1cebank/elf-mn1-sdk/main/docs/cubes.png" alt="Orange, mint and blue cubes around the screen plane in the Mac demo" width="240">
 
-The display API is on the development branch. The published 0.1.0 release covers USB, calibration and tracking. To try the new output in a Rust game, use the Git dependency below.
+*Mono screenshot from the Metal test scene. On the Sony, orange floats in front of the frame, mint sits near the screen and blue recedes. A conventional screenshot cannot show the optical depth.*
 
-```toml
-[dependencies]
-elf-mn1-sdk = { git = "https://github.com/r1cebank/elf-mn1-sdk.git", features = ["desktop"] }
-```
+## Run the cubes
 
-[Game and WMMD integration](https://github.com/r1cebank/elf-mn1-sdk/blob/main/docs/display.md) · [Godot 4 node](https://github.com/r1cebank/elf-mn1-sdk/tree/main/examples/godot) · [Cubes app](https://github.com/r1cebank/elf-mn1-sdk/tree/main/examples/cubes)
-
-Use an extended 3840×2160 desktop at 60 Hz over USB-C DisplayPort Alt Mode. From the repository root, list screens, then replace 1 with the Sony's index. The second command reads calibration and starts the camera. Add `--static` to use a fixed viewer with the camera off.
-
-```sh
-cargo run --release --features desktop --example cubes -- --list
-cargo run --release --features desktop --example cubes -- --screen 1 --depth 0.8
-```
-
-`Display::open` accepts an existing wgpu 30 device and winit 0.30 event loop. `Display::render` supplies two cameras and two targets per callback. The `gpu` feature alone lets an engine interleave its own textures. Other graphics backends can use the dependency-free off-axis matrices, optical model and WGSL source. The independent optical model is experimental.
-
-## Try it from a checkout
-
-Use Rust 1.88 or newer. Connect USB data and the display's video input, and close other apps using the camera. First run the offline decoder or list ports without opening them.
+Use Rust 1.88 or later. Connect USB data and DisplayPort Alt Mode video. Set the Sony to an extended 3840×2160 desktop at 60 Hz, with the camera above the screen. Disable mirroring, rotation, HDR and scaling. Close other apps using the camera.
 
 ```sh
 git clone https://github.com/r1cebank/elf-mn1-sdk.git
 cd elf-mn1-sdk
-cargo run --example decode
-cargo run --features serial --example panel -- list
-cargo run --features serial --example panel -- info
+cargo run --locked --release --features desktop --example cubes -- --list
+cargo run --locked --release --features desktop --example cubes -- --screen 1 --seconds 90
 ```
 
-The following command **starts the camera for five seconds** and reports counts without saving eye coordinates. Face the camera while it runs.
+Replace 1 with the Sony’s index from the list. The last command starts the camera for 90 seconds. Face the panel and wait for a valid eye pair. Space toggles mono and Escape quits. Add `--static` to read calibration without starting tracking. Static mode assumes a centered viewer 400 mm away.
+
+### Native Mac app
+
+Install Xcode command line tools. From the checkout, build a locally signed AppKit picker and the Rust Metal renderer.
 
 ```sh
-cargo run --features serial --example panel -- track
+bash examples/macos/build.sh
+open "target/ELF-MN1 Cubes.app"
 ```
 
-If the OS omits interface numbers or you have several displays, pass the two known port names in command, notification order after `info` or `track`. Examples include `info COM4 COM5` and `track /dev/ttyACM0 /dev/ttyACM1`. Check the roles on your system first. Never assume the lower port number is the command port.
+Select the Sony, set depth and choose live or static mode. Leave IPD blank to follow the tracker. The app is signed for local development.
 
-## Add to an application
+### Godot 4
 
-Run `cargo add elf-mn1-sdk --features serial` or add the [crates.io package](https://crates.io/crates/elf-mn1-sdk) to your application's Cargo.toml.
+```sh
+cargo build --locked --release --features serial --example godot_bridge
+```
+
+Import `examples/godot/project.godot`, disable game embedding and press F5. Select the Sony, confirm the helper path and click **Start tracked demo**. For an existing world, copy the [node and shader](https://github.com/r1cebank/elf-mn1-sdk/tree/main/examples/godot) and add the node at the desired screen plane. The bridge uses private process pipes and no network service.
+
+## Integrate version 0.2
 
 ```toml
 [dependencies]
-elf-mn1-sdk = { version = "0.1", features = ["serial"] }
+elf-mn1-sdk = { version = "0.2", features = ["desktop"] }
 ```
 
-Omit the feature for a custom transport. To use a local checkout, replace the `version` entry with `path = "../elf-mn1-sdk"`. For the development branch use `git = "https://github.com/r1cebank/elf-mn1-sdk.git"`.
+For a local checkout replace `version = "0.2"` with `path = "../elf-mn1-sdk"`. To try main before publication use `git = "https://github.com/r1cebank/elf-mn1-sdk.git"` instead. USB applications upgrading from 0.1 can keep `serial`.
 
-### Inspect without changing settings
+| Feature | What your application owns |
+| --- | --- |
+| None | Supply a `Transport` or captured data. Use the codec, calibration, stereo cameras and CPU optics with only the standard library. |
+| `serial` | Use desktop discovery and a `LivePanel` worker. Supply the graphics backend. |
+| `gpu` | Use `StereoOutput::from_textures` with existing wgpu 30 targets. Supply poses or add `serial`. |
+| `desktop` | Pass your winit 0.30 event loop and wgpu device to `Display::open`. The SDK manages the extra window, camera and output. |
+
+Advance simulation and physics once per frame. Render both cameras from the same world state. For a custom renderer apply settings once to the latest frame.
+
+```rust
+use elf_mn1_sdk::display::{StereoFrame, StereoSettings};
+
+fn prepare(frame: StereoFrame, ipd_mm: Option<f32>) -> std::io::Result<StereoFrame> {
+    StereoSettings {
+        depth: 0.8,
+        guard_cycles: 0.045,
+        ipd_mm,
+        ..Default::default()
+    }.apply(frame)
+}
+```
+
+With a managed window call `display.render_with(settings, draw)` directly. Depth scales the eye separation from 0 to 1. An optional total IPD in millimeters preserves the tracked midpoint and eye direction. The optical guard, phase offset and leakage gain are software settings. Change stabilization and prediction through `tracking_mut()`. The [integration guide](https://github.com/r1cebank/elf-mn1-sdk/blob/main/docs/display.md) covers projections, settings ranges, WMMD, tracking loss and shutdown.
+
+## USB and diagnostics
+
+```sh
+cargo run --example decode
+cargo run --example commands
+cargo run --example commands -- 29
+cargo run --features serial --example panel -- list
+cargo run --features serial --example panel -- info
+cargo run --features serial --example panel -- track
+```
+
+The first three commands run offline. The last starts tracking for five seconds. If the OS omits interface numbers, pass the command port then the notification port after `info` or `track`. Check roles before opening ports.
+
+### Read calibration
 
 ```rust,no_run
 # #[cfg(feature = "serial")]
@@ -74,7 +105,7 @@ println!("Firmware {}. Panel size {:?} mm.", panel.firmware_version()?, calibrat
 # fn main() {}
 ```
 
-### Read a calibrated eye pair
+### Read one eye pair
 
 ```rust,no_run
 # #[cfg(feature = "serial")]
@@ -96,9 +127,9 @@ session.stop()?;
 # fn main() {}
 ```
 
-Use a dedicated reader thread for interactive rendering. Pass the latest valid pose and a host timestamp to the renderer. Keep consuming notifications during pauses. The session refreshes camera status every 60 seconds while polling. If polling stops, call `keep_alive()` periodically. On the tested firmware the stream expires after about 75 seconds without a refresh. Explicit stop reports errors. Dropping the guard attempts cleanup on ordinary early returns.
+For games, keep draining notifications during pauses. `LivePanel` handles this on a worker. With a manual session, polling refreshes status every 60 seconds. Call `keep_alive()` if you stop polling. The tested firmware stops streaming after about 75 seconds without refresh. Call `stop()` to report cleanup errors.
 
-### Use your own transport
+### Bring your own transport
 
 ```rust
 use elf_mn1_sdk::{Link, Transport};
@@ -109,16 +140,9 @@ fn identify<T: Transport>(port: T) -> io::Result<String> {
 }
 ```
 
-Implement deadline-aware reads and complete writes. Use a separate link for each CDC channel. Commands block for up to two seconds per exchange. A timeout on a write may mean the display applied it before the response was lost. Read back the current state before retrying.
+Use one link per CDC channel. Implement deadline-aware reads and complete writes. Commands can block for two seconds per exchange. A timed-out write may have taken effect. Read the value back before retrying.
 
-## Explore the command catalog
-
-The SDK catalogs 76 request forms across 46 items, including controls from related Sony host paths. The table records argument sizes and ranges, source, measured reply length and hardware evidence. The offline example prints all commands or filters by hexadecimal item.
-
-```sh
-cargo run --example commands
-cargo run --example commands -- 29
-```
+### Command catalog
 
 ```rust
 use elf_mn1_sdk::commands::{lookup, Evidence};
@@ -128,15 +152,12 @@ assert_eq!(brightness.reply_len, Some(1));
 assert_eq!(lookup(0x29, 0).unwrap().evidence, Evidence::Silent);
 ```
 
-See `commands::COMMANDS` in the API documentation for the complete table. Metadata does not send requests. Of the 40 reads, 14 replied and 26 were silent on the tested firmware. Four writes were acknowledged. The other 32 writes are recorded as host evidence, including factory reset and boot controls. Two asynchronous event types are modeled separately by `Notification`.
+The catalog covers 76 request forms across 46 items. Of 40 reads, 14 replied and 26 were silent on the tested firmware. Four writes were acknowledged. The other 32 writes are host evidence. Catalog lookup sends nothing. The SDK does not expose firmware update, reset or boot-mode setters.
 
-## Developer reference
+## Compatibility and limits
 
-- `device::Link` provides typed commands and raw notifications. Brightness and audio writes accept 0–30 and verify readback. `show_application_video` changes the panel input.
-- `calibration` parses five pages, maps sensor axes and prepares portable optics parameters. `tracking` validates eye pairs. `protocol` handles fragmentation, checksums and resynchronization.
-- `docs/protocol.md` covers device identification, packet layouts, command IDs, units, observed quirks and troubleshooting. It is included in the package and the generated API documentation.
-- Run `cargo doc --all-features --no-deps --open` for the API and `cargo test --all-features` for hardware-free tests.
+Live 3D was tested on one Apple silicon Mac and ELF-MN1 firmware `01.02.00`. CI builds on macOS, Linux and Windows. Linux and Windows hardware remain unverified. Motion and bright foreground edges can still show ghosting. Keep the final pixel grid intact and remove serial numbers, calibration labels and eye positions from shared logs.
 
-Serial numbers, calibration labels and eye coordinates may identify a display or viewer. Remove them before sharing diagnostic logs. The SDK has no firmware updater, boot-mode setter or reset API.
+Run `cargo test --locked --all-features` for hardware-free tests or `cargo doc --all-features --no-deps --open` for the API.
 
-MIT licensed. Developed by kari_mikumao.
+Independent community project by kari_mikumao. MIT licensed. No Sony affiliation.

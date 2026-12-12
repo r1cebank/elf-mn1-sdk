@@ -4,12 +4,16 @@ Use the same game world in two eye viewports and a separate native output window
 
 ## Try the tracked cubes
 
-From the SDK root, replace `godot` with your Godot executable and `1` with the extended panel's index in Godot. On Windows use the helper's .exe path. Pass an absolute executable path.
+**Editor**. Build the helper with the first command below. Import `examples/godot/project.godot` into Godot, disable game embedding and press F5. Select the Sony, confirm the local helper path and click **Start tracked demo**. The picker searches the project folder, the SDK release build and the directory next to an exported executable. If you have a custom target directory, paste the full path. Connect both USB data and video before launch.
+
+**Command line**. From the SDK root, replace `godot` with your Godot executable and `1` with the extended panel's index in Godot. On Windows use the helper's .exe path. Pass an absolute executable path.
 
 ```sh
 cargo build --locked --release --features serial --example godot_bridge
 godot --path examples/godot --script cubes.gd -- 1 "$PWD/target/release/examples/godot_bridge" 90
 ```
+
+An optional fourth argument after the duration sets total eye separation in millimeters. Omit it to use tracking. Both launch paths use `demo.gd`.
 
 This starts the camera and exits after 90 seconds. A status window remains on the main display. Face the Sony. The portrait output appears after tracking locks. Compare the orange foreground cube to the white frame at the panel plane, the mint cube at the center and the blue cube behind the frame. The scene uses full measured separation and a 0.045-cycle optical guard. For less disparity, reduce `rig.depth` or move the cube centers toward local z = 0 in `cubes.gd`. The fixed-pose bridge check below is only useful at its assumed eye position.
 
@@ -20,6 +24,8 @@ This starts the camera and exits after 90 seconds. A status window remains on th
 3. Set **Bridge Executable** to the built executable path. For exports, ship a platform-specific executable outside the PCK with execute permission. Set the path before adding the node to the tree, for example with `OS.get_executable_path().get_base_dir().path_join("godot_bridge")`. Include your normal signing steps for the target platform.
 4. Choose **Screen Index** using Godot's own screen order. Use an extended 3840×2160 output at 60 Hz. Keep the game window on another monitor. Disable editor game embedding if it intercepts the extra window.
 5. Add `--static` to **Bridge Arguments** for a centered 400 mm test without the camera. Remove it for live tracking. Optional command and event port names go after that flag as separate entries. Adjust **Depth** from 0 to 1 while the game runs.
+
+In the inspector, **IPD mm** at zero follows the tracker. A value of 25–100 fixes the total eye separation while retaining the measured eye axis. Depth scales the result. **Phase Offset Cycles** adds a software offset to the factory phase origin. **Leakage Gain** below zero leaves color compensation at its default. Zero disables compensation. The bridge also accepts `--raw` to bypass stabilization and `--lead-ms` followed by an integer from 0 to 60. Set bridge arguments before adding the node.
 
 Keep the helper and scripts on the same SDK revision. Set **Optical Guard** to 0.045 to try reducing double edges without reducing stereo depth. Set it to zero for the original response. Larger values may dim stereo edges.
 

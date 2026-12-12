@@ -247,3 +247,83 @@ fn guard_only_attenuates_differences_near_boundaries() {
     }
     assert!(attenuated > 100 && unchanged > 1500);
 }
+
+#[test]
+fn viewer_profile_preserves_axis_midpoint_and_calibration() {
+    let f = fixture();
+    let original = f.optics.uniforms();
+    let automatic = StereoSettings::default().apply(f).unwrap();
+    assert_eq!(
+        automatic.cameras.map(|c| c.eye_mm),
+        f.cameras.map(|c| c.eye_mm)
+    );
+    assert_eq!(automatic.optics.uniforms(), original);
+    let custom = StereoSettings {
+        ipd_mm: Some(62.5),
+        depth: 0.8,
+        ..Default::default()
+    };
+    let fixed = custom.apply(f).unwrap();
+    assert_eq!(fixed.optics.uniforms(), original);
+    let [a, b] = fixed.cameras.map(|c| c.eye_mm);
+    let expected = [60.0_f32, 1., 20.];
+    let len = expected.iter().map(|x| x * x).sum::<f32>().sqrt();
+    for i in 0..3 {
+        assert!(((a[i] + b[i]) * 0.5 - original[0][i]).abs() < 0.001);
+        assert!((b[i] - a[i] - 50. * expected[i] / len).abs() < 0.001);
+    }
+    let mono = StereoSettings {
+        depth: 0.,
+        ..custom
+    }
+    .apply(f)
+    .unwrap();
+    assert_eq!(mono.cameras[0].eye_mm, mono.cameras[1].eye_mm);
+    assert!(custom.apply(mono).is_err());
+}
+
+#[test]
+fn software_overrides_are_bounded_and_do_not_accumulate() {
+    let f = fixture();
+    let settings = StereoSettings {
+        phase_offset_cycles: -0.1,
+        guard_cycles: 0.05,
+        leakage_gain: Some(0.),
+        ..Default::default()
+    };
+    let mut want = f.optics.uniforms();
+    want[2][1] -= 0.1;
+    want[2][3] = 0.;
+    want[5][2] = 0.05;
+    for _ in 0..2 {
+        assert_eq!(settings.apply(f).unwrap().optics.uniforms(), want);
+    }
+    for invalid in [
+        StereoSettings {
+            depth: f32::NAN,
+            ..settings
+        },
+        StereoSettings {
+            ipd_mm: Some(0.),
+            ..settings
+        },
+        StereoSettings {
+            ipd_mm: Some(101.),
+            ..settings
+        },
+        StereoSettings {
+            phase_offset_cycles: f32::INFINITY,
+            ..settings
+        },
+        StereoSettings {
+            guard_cycles: 0.11,
+            ..settings
+        },
+        StereoSettings {
+            leakage_gain: Some(-0.01),
+            ..settings
+        },
+    ] {
+        assert!(invalid.apply(f).is_err());
+    }
+}

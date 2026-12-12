@@ -41,8 +41,8 @@ Use [Publish to crates.io](https://github.com/r1cebank/elf-mn1-sdk/actions/workf
 3. From a clean checkout at the intended main commit, create and push an annotated tag. Replace the example version as appropriate. **Pushing this tag requests a real publication.**
 
 ```sh
-git tag -a v0.1.0 -m "Release 0.1.0"
-git push origin v0.1.0
+git tag -a v0.2.0 -m "Release 0.2.0"
+git push origin v0.2.0
 ```
 
 The workflow checks the package name, exact version and main ancestry, rehearses the upload without secrets and runs the full test matrix. Only the final deployment job may request an identity token. If authentication fails, correct the environment or trusted publisher and rerun the failed job on the original tag. Do not move a published tag. Confirm the version on crates.io before retrying any interrupted upload.

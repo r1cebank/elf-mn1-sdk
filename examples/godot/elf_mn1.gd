@@ -9,8 +9,13 @@ signal device_error(message: String)
 @export_file var bridge_executable: String
 @export var bridge_arguments: PackedStringArray = []
 @export var screen_index := 1
+## Total eye separation in millimeters. Zero follows the tracked length.
+@export var ipd_mm := 0.0
 @export_range(0.0, 1.0) var depth := 1.0
 @export_range(0.0, 0.1, 0.001) var optical_guard := 0.0
+@export_range(-0.5, 0.5, 0.001) var phase_offset_cycles := 0.0
+## Negative values keep the model's color correction.
+@export_range(-1.0, 1.0, 0.001) var leakage_gain := -1.0
 @export_range(0.01, 10000.0) var screen_height := 2.0
 @export var near_clip := 0.01
 @export var far_clip := 1000.0
@@ -137,6 +142,8 @@ func _process(_delta: float) -> void:
 	var active := not packet.is_empty() and packet[0] == 1 and bridge_age_usec <= 250000
 	if active:
 		_draw_pair(packet.slice(1).to_float32_array())
+		if _reader == null:
+			return
 	if active != _locked:
 		_locked = active
 		tracking_changed.emit(_locked)
@@ -144,15 +151,27 @@ func _process(_delta: float) -> void:
 func _draw_pair(v: PackedFloat32Array) -> void:
 	var mid := Vector3(v[8], v[9], v[10])
 	var scale_mm := screen_height/v[1]
+	var axis := Vector3(v[5]-v[2], v[6]-v[3], v[7]-v[4])
+	if ipd_mm != 0.0:
+		if not is_finite(ipd_mm) or ipd_mm < 25.0 or ipd_mm > 100.0 or axis.is_zero_approx():
+			_fail("Set IPD to zero for tracking or 25 to 100 mm for a fixed separation.")
+			return
+		axis = axis.normalized()*ipd_mm
+	var half_span := axis*(0.5*clampf(depth, 0.0, 1.0))
+	if mid.z <= abs(half_span.z):
+		_fail("Eye position is behind the panel.")
+		return
 	for i in 2:
-		var j := 2 + 3*i
-		var pos := mid.lerp(Vector3(v[j], v[j+1], v[j+2]), clampf(depth, 0.0, 1.0))*scale_mm
+		var pos := (mid + (-half_span if i == 0 else half_span))*scale_mm
 		var eye := _eyes[i]
 		eye.global_transform = global_transform.orthonormalized().translated_local(pos)
 		var k := near_clip/pos.z
 		eye.set_frustum(screen_height*k, -Vector2(pos.x,pos.y)*k, near_clip, far_clip)
 		var vp := eye.get_viewport() as SubViewport
 		vp.render_target_update_mode = SubViewport.UPDATE_ONCE
+	v[17] += clampf(phase_offset_cycles, -0.5, 0.5)
+	if leakage_gain >= 0.0:
+		v[19] = minf(leakage_gain, 1.0)
 	v[30] = clampf(optical_guard, 0.0, 0.1)
 	for i in 6:
 		var j := 8 + 4*i

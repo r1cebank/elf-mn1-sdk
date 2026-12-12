@@ -1,11 +1,17 @@
 # Changelog
 
-## 0.2.0 (unreleased)
+## 0.2.0
 
 - DisplayPort stereo cameras, depth adjustment, a CPU lens model and independent WGSL compositor.
 - Optional background USB tracking, wgpu 30 pass and winit 0.30 presentation window.
 - Calibrated row and color correction, adjustable optical guard and adaptive pose stabilization. The cubes example uses 80% depth, a 0.045-cycle guard and no prediction.
-- Cargo cubes example, WMMD integration guide and Godot 4 node with a private process bridge.
+- Per-frame `StereoSettings` for depth, optional total eye separation, guard width, phase and leakage correction. Live tracking settings can change while rendering.
+- Native macOS example with an AppKit display picker, Godot 4 editor project with a private Rust bridge, Rust cubes example and WMMD guide.
+- English, Japanese and Simplified Chinese setup guides and a captured scene preview.
+
+### Upgrading from 0.1
+
+The existing USB API and dependency-free default remain available. Change the dependency to `0.2` and keep `serial` for desktop USB access. Add `desktop` for the managed window or `gpu` for a wgpu 30 render graph. Rust 1.88 or later is required. Hardware verification covers one ELF-MN1 on Apple silicon. Motion and high-contrast edges can still show ghosting.
 
 ## 0.1.0 (2026-12-12)
 

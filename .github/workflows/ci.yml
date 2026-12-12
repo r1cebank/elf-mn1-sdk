@@ -22,6 +22,12 @@ jobs:
           persist-credentials: false
       - run: rustup component add rustfmt clippy
       - run: cargo fmt --all --check
+      - name: Check the native Mac launcher
+        if: runner.os == 'macOS'
+        run: |
+          bash -n examples/macos/build.sh
+          plutil -lint examples/macos/Info.plist
+          swiftc -typecheck examples/macos/main.swift
       - run: cargo test --locked --no-default-features
       - run: cargo test --locked --all-features
       - run: cargo run --locked --features desktop --example cubes -- --help

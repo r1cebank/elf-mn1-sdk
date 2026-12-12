@@ -27,3 +27,7 @@ pub const USB_PID: u16 = 0x1023;
 /// Device behavior and wire reference.
 #[doc = include_str!("../docs/protocol.md")]
 pub mod guide {}
+
+/// Rendering, game integration and viewer settings.
+#[doc = include_str!("../docs/display.md")]
+pub mod display_guide {}

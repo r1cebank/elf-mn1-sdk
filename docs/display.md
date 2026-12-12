@@ -39,6 +39,35 @@ The SDK has no dependency on WMMD, Godot or the Mac toolkit. The optional GPU ba
 
 Depth 1 uses the measured baseline. A smaller value reduces depth around the screen plane. Zero produces the same centered view for both eyes. This leaves the actual viewer position used for lens routing unchanged. Reducing depth will not correct a scaled or incorrectly positioned output.
 
+## Settings for a game menu
+
+Store preferences per viewer in the host application. Use a new tracking frame for each update. The SDK writes none of these values to the panel.
+
+```rust
+use elf_mn1_sdk::display::{StereoFrame, StereoSettings};
+
+fn prepare(frame: StereoFrame, user_ipd: Option<f32>) -> std::io::Result<StereoFrame> {
+    StereoSettings {
+        depth: 0.8,
+        ipd_mm: user_ipd,
+        guard_cycles: 0.045,
+        ..Default::default()
+    }.apply(frame)
+}
+```
+
+| Rust field | Default | Rust cubes argument | Effect |
+|---|---|---|---|
+| `depth` | 1 | `--depth` | Scale the selected camera separation from 0 to 1. The Rust demo starts at 0.8. |
+| `ipd_mm` | `None` | `--ipd-mm` | Total millimeters, 25–100. Preserve tracked midpoint and 3D eye axis. Apply before depth. |
+| `guard_cycles` | 0 | `--guard` | Attenuate boundary contrast from 0 to 0.1. Both demos start at 0.045. |
+| `phase_offset_cycles` | 0 | `--phase` | Add −0.5 to +0.5 cycles to the phase origin. Leave at zero for factory alignment. |
+| `leakage_gain` | `None` | `--gain` | Keep the model's compensation or override with 0–1. Zero disables correction. |
+
+Check settings with `validate()` before opening a display. The IPD option controls virtual camera geometry. It does not change the physical midpoint used to aim light. Higher contrast, larger disparity and motion can make residual double outlines more apparent. These controls cannot guarantee optical separation.
+
+For the desktop path pass the same settings directly to `display.render_with(settings, draw)`. This replaces the simple `render(depth, draw)` call and uses the explicit per-frame guard. Change stabilization and motion prediction through `display.tracking_mut()` when it returns a live worker. Games that own their render targets can apply settings to the returned frame before preparing projections and encoding both eye views. Use either path once per frame.
+
 ## WMMD and winit
 
 Call this once from the host's resumed handler. Pass the host's existing GPU handles. The SDK creates the extra window, targets, worker and presentation surface. It does not create another device or drive a second event loop.
