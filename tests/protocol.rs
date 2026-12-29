@@ -437,6 +437,36 @@ fn session_leaves_an_existing_camera_alone() {
 }
 
 #[test]
+fn session_takes_over_a_camera_left_running() {
+    let command = |item| {
+        (
+            Frame::request(item, 1, &[0xff]).unwrap(),
+            reply(item, &[0xff]),
+        )
+    };
+    for stops in [true, false] {
+        let mut requests = camera_startup(1);
+        requests.push(command(0x2f));
+        requests.extend(camera_startup(u8::from(!stops)));
+        if stops {
+            requests.extend([command(0x20), command(0x2f)]);
+        }
+        let mut control = Link::new(ScriptedTransport::new(requests));
+        match elf_mn1_sdk::TrackingSession::take_over(&mut control) {
+            Ok(session) => {
+                assert!(stops);
+                session.stop().unwrap();
+            }
+            Err(error) => {
+                assert!(!stops);
+                assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+            }
+        }
+        assert!(control.into_transport().exchanges.is_empty());
+    }
+}
+
+#[test]
 fn session_rejects_bad_ack_and_attempts_cleanup() {
     let mut requests = camera_startup(0);
     requests.push((Frame::request(0x20, 1, &[0xff]).unwrap(), reply(0x20, &[])));

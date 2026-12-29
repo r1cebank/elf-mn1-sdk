@@ -198,7 +198,8 @@ impl LivePanel {
         let worker = thread::Builder::new()
             .name("elf-mn1-camera".into())
             .spawn(move || {
-                let mut session = match TrackingSession::start(&mut control) {
+                // Both serial ports are held exclusively.
+                let mut session = match TrackingSession::take_over(&mut control) {
                     Ok(s) => s,
                     Err(e) => {
                         let _ = tx.send(Err(e));

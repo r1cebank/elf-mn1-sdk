@@ -59,6 +59,30 @@ pub struct TrackingSession<'a, T: Transport> {
 impl<'a, T: Transport> TrackingSession<'a, T> {
     /// Verify the product and idle state before taking ownership of the stream.
     pub fn start(control: &'a mut Link<T>) -> io::Result<Self> {
+        Self::verify(control)?;
+        Self::begin(control)
+    }
+
+    /// Like [`Self::start`], but a camera that is already running is stopped
+    /// and started anew.
+    ///
+    /// Only for a control link that nobody else can hold, as an open serial
+    /// port is. The camera was then left on by a program that ended without
+    /// stopping it. Trying [`Self::start`] until it times out does not work:
+    /// reading its status keeps it running.
+    pub fn take_over(control: &'a mut Link<T>) -> io::Result<Self> {
+        match Self::verify(control) {
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                control.stop_tracking()?;
+                Self::verify(control)?;
+            }
+            checked => checked?,
+        }
+        Self::begin(control)
+    }
+
+    /// Whether this is the right product with an idle camera.
+    fn verify(control: &mut Link<T>) -> io::Result<()> {
         if control.product_name()? != "ELF-MN1" {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -71,6 +95,10 @@ impl<'a, T: Transport> TrackingSession<'a, T> {
                 "camera is not idle",
             ));
         }
+        Ok(())
+    }
+
+    fn begin(control: &'a mut Link<T>) -> io::Result<Self> {
         let session = Self {
             control,
             refresh: Instant::now() + CAMERA_KEEPALIVE_INTERVAL,
