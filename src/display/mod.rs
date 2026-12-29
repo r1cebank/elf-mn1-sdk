@@ -10,7 +10,7 @@ use std::io;
 #[cfg(feature = "serial")]
 mod live;
 #[cfg(feature = "serial")]
-pub use live::{LivePanel, Viewer};
+pub use live::{LivePanel, PanelEvent, PanelLevels, Viewer};
 #[cfg(feature = "desktop")]
 pub mod desktop;
 #[cfg(feature = "gpu")]

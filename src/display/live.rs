@@ -1,9 +1,10 @@
 use super::StereoFrame;
 use crate::{
-    Calibration, Link, TrackingSession,
+    Calibration, Link, Notification, TrackingSession,
     serial::{Ports, Serial, discover},
 };
 use std::{
+    collections::VecDeque,
     io,
     sync::{
         Arc, Mutex,
@@ -14,12 +15,100 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// Events kept for a host that does not read them. The oldest go first.
+const EVENTS_KEPT: usize = 32;
+
+/// Something that happened on the panel itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum PanelEvent {
+    /// A volume button was pressed. Also sent at either end of the range,
+    /// where the level stays as it was.
+    VolumeButton {
+        /// The volume after the press, 0 to 30.
+        level: u8,
+    },
+}
+
+/// The panel's own settings, each 0 to 30.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PanelLevels {
+    /// Volume of the built-in speaker.
+    pub volume: u8,
+    /// Brightness of the screen.
+    pub brightness: u8,
+}
+
+/// A setting for the worker to change between samples.
+enum Order {
+    Volume(u8),
+    Brightness(u8),
+}
+
 #[derive(Default)]
 struct State {
     frame: Option<(Instant, StereoFrame)>,
-    error: Option<String>,
+    error: Option<(io::ErrorKind, String)>,
     motion: Motion,
     filtered: Option<StereoFrame>,
+    events: VecDeque<PanelEvent>,
+    levels: Option<PanelLevels>,
+}
+impl State {
+    fn notice(&mut self, notification: Notification) {
+        if let Notification::AudioVolume { level, .. } = notification {
+            if let Some(levels) = &mut self.levels {
+                levels.volume = level;
+            }
+            if self.events.len() == EVENTS_KEPT {
+                self.events.pop_front();
+            }
+            self.events.push_back(PanelEvent::VolumeButton { level });
+        }
+    }
+}
+
+/// Carry out the newest order of each kind and report the resulting levels.
+/// A level the panel did not take is read back, not treated as a failure.
+fn obey<T: crate::Transport>(
+    session: &mut TrackingSession<'_, T>,
+    orders: &mpsc::Receiver<Order>,
+    state: &Mutex<State>,
+) -> io::Result<()> {
+    let (mut volume, mut brightness) = (None, None);
+    for order in orders.try_iter() {
+        match order {
+            Order::Volume(level) => volume = Some(level),
+            Order::Brightness(level) => brightness = Some(level),
+        }
+    }
+    if volume.is_none() && brightness.is_none() {
+        return Ok(());
+    }
+    if let Some(level) = volume {
+        let _ = session.set_audio_volume(level);
+    }
+    if let Some(level) = brightness {
+        let _ = session.set_brightness(level);
+    }
+    let levels = PanelLevels {
+        volume: session.audio_volume()?,
+        brightness: session.brightness()?,
+    };
+    state.lock().unwrap().levels = Some(levels);
+    Ok(())
+}
+
+/// Tell an unplugged panel from any other failure: its port is gone.
+fn name_failure(error: &io::Error, port_present: bool) -> (io::ErrorKind, String) {
+    if port_present {
+        (error.kind(), error.to_string())
+    } else {
+        (
+            io::ErrorKind::NotConnected,
+            format!("display disconnected ({error})"),
+        )
+    }
 }
 // Measure lateral motion over about one 60 Hz display frame. Last three
 // sensor intervals on the tested panel. Reject timing gaps and jumps.
@@ -58,6 +147,7 @@ pub struct LivePanel {
     state: Arc<Mutex<State>>,
     quit: Arc<AtomicBool>,
     worker: Option<JoinHandle<io::Result<()>>>,
+    orders: mpsc::Sender<Order>,
     lead: Duration,
     stabilize: bool,
 }
@@ -85,8 +175,16 @@ impl LivePanel {
         }
         let cal = Calibration::parse(&control.calibration()?)?;
         let mut temp = control.temperature()?;
+        let levels = PanelLevels {
+            volume: control.audio_volume()?,
+            brightness: control.brightness()?,
+        };
         let mut events = Link::new(Serial::open(&ports.notifications)?);
-        let state = Arc::new(Mutex::new(State::default()));
+        let state = Arc::new(Mutex::new(State {
+            levels: Some(levels),
+            ..State::default()
+        }));
+        let (orders, inbox) = mpsc::channel();
         let quit = Arc::new(AtomicBool::new(false));
         let output = state.clone();
         let stop = quit.clone();
@@ -111,7 +209,8 @@ impl LivePanel {
                 let result = (|| {
                     while !stop.load(Ordering::Acquire) {
                         let deadline = Instant::now() + Duration::from_millis(50);
-                        match session.next_pose(&mut events, &cal, deadline) {
+                        let notice = |event| output.lock().unwrap().notice(event);
+                        match session.next_pose_with(&mut events, &cal, deadline, notice) {
                             Ok(p) if previous != Some(p.frame) => {
                                 previous = Some(p.frame);
                                 lock = lock.saturating_add(1);
@@ -132,6 +231,7 @@ impl LivePanel {
                             }
                             Err(e) => return Err(e),
                         }
+                        obey(&mut session, &inbox, &output)?;
                         if Instant::now() >= refresh {
                             temp = session.temperature()?;
                             refresh = Instant::now() + Duration::from_secs(15);
@@ -140,7 +240,11 @@ impl LivePanel {
                     session.stop()
                 })();
                 if let Err(e) = &result {
-                    output.lock().unwrap().error = Some(e.to_string());
+                    // Enumeration that fails says nothing about the cable.
+                    let present = discover().map_or(true, |found| {
+                        found.iter().any(|port| port.name == ports.command)
+                    });
+                    output.lock().unwrap().error = Some(name_failure(e, present));
                 }
                 result
             })?;
@@ -148,6 +252,7 @@ impl LivePanel {
             .map_err(|_| io::Error::other("camera thread exited during setup"))??;
         Ok(Self {
             worker: Some(worker),
+            orders,
             lead: Duration::ZERO,
             stabilize: true,
             state,
@@ -166,8 +271,46 @@ impl LivePanel {
         self.lead = lead.min(Duration::from_millis(60));
     }
 
+    /// Take the events since the last call, oldest first. At most the newest
+    /// 32 are kept. They stay readable after a device failure.
+    pub fn take_events(&self) -> Vec<PanelEvent> {
+        let state = self.state.lock();
+        state.map_or_else(|_| Vec::new(), |mut s| s.events.drain(..).collect())
+    }
+
+    /// Volume and brightness as last read from the panel. Follows the volume
+    /// buttons and, once the panel has taken them, [`Self::set_volume`] and
+    /// [`Self::set_brightness`].
+    pub fn levels(&self) -> Option<PanelLevels> {
+        self.state.lock().ok().and_then(|state| state.levels)
+    }
+
+    /// Ask for a volume from 0 to 30 without waiting for the panel. When
+    /// several are asked for in a row only the newest is sent.
+    pub fn set_volume(&self, level: u8) -> io::Result<()> {
+        self.order(level, Order::Volume)
+    }
+
+    /// Ask for a brightness from 0 to 30 without waiting for the panel.
+    pub fn set_brightness(&self, level: u8) -> io::Result<()> {
+        self.order(level, Order::Brightness)
+    }
+
+    fn order(&self, level: u8, order: impl Fn(u8) -> Order) -> io::Result<()> {
+        if level > 30 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "brightness and volume levels must be in 0..=30",
+            ));
+        }
+        self.orders
+            .send(order(level))
+            .map_err(|_| io::Error::new(io::ErrorKind::NotConnected, "camera worker exited"))
+    }
+
     /// Latest stable pair, or None during acquisition or after 250 ms without
-    /// a fresh pose. Age is measured from host receipt. Device failures return Err.
+    /// a fresh pose. Age is measured from host receipt. Device failures return
+    /// Err, with [`io::ErrorKind::NotConnected`] when the panel was unplugged.
     pub fn frame(&self) -> io::Result<Option<StereoFrame>> {
         Ok(self.timed_frame()?.map(|(view, _)| view))
     }
@@ -177,8 +320,8 @@ impl LivePanel {
             .state
             .lock()
             .map_err(|_| io::Error::other("camera worker failed"))?;
-        if let Some(error) = &state.error {
-            return Err(io::Error::other(error.clone()));
+        if let Some((kind, message)) = &state.error {
+            return Err(io::Error::new(*kind, message.clone()));
         }
         if self.worker.as_ref().is_none_or(JoinHandle::is_finished) {
             return Err(io::Error::other("camera worker exited"));
@@ -268,6 +411,39 @@ impl Viewer {
             Self::Fixed(frame) => Ok(Some(*frame)),
         }
     }
+}
+
+#[test]
+fn volume_presses_are_kept_in_order_and_bounded() {
+    let mut state = State {
+        levels: Some(PanelLevels {
+            volume: 3,
+            brightness: 20,
+        }),
+        ..State::default()
+    };
+    state.notice(Notification::CameraStartup([0; 32]));
+    assert!(state.events.is_empty());
+    for level in 0..40 {
+        state.notice(Notification::AudioVolume {
+            raw_first: 0,
+            level,
+        });
+    }
+    assert_eq!(state.events.len(), EVENTS_KEPT);
+    assert_eq!(
+        state.events.front(),
+        Some(&PanelEvent::VolumeButton { level: 8 })
+    );
+    let levels = state.levels.unwrap();
+    assert_eq!((levels.volume, levels.brightness), (39, 20));
+}
+
+#[test]
+fn a_missing_port_reads_as_disconnected() {
+    let error = io::Error::new(io::ErrorKind::BrokenPipe, "gone");
+    assert_eq!(name_failure(&error, true).0, io::ErrorKind::BrokenPipe);
+    assert_eq!(name_failure(&error, false).0, io::ErrorKind::NotConnected);
 }
 
 #[test]

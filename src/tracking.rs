@@ -2,7 +2,7 @@
 use crate::{
     calibration::Calibration,
     device::{CAMERA_KEEPALIVE_INTERVAL, Link, Transport},
-    protocol::EyePose,
+    protocol::{EyePose, Notification},
 };
 use std::{io, time::Instant};
 
@@ -106,15 +106,28 @@ impl<'a, T: Transport> TrackingSession<'a, T> {
         calibration: &Calibration,
         deadline: Instant,
     ) -> io::Result<PanelPose> {
+        self.next_pose_with(notifications, calibration, deadline, |_| {})
+    }
+
+    /// Like [`Self::next_pose`], handing every other notification that arrives
+    /// before the pose to `other`, such as a press of the volume buttons.
+    pub fn next_pose_with<N: Transport>(
+        &mut self,
+        notifications: &mut Link<N>,
+        calibration: &Calibration,
+        deadline: Instant,
+        mut other: impl FnMut(Notification),
+    ) -> io::Result<PanelPose> {
         while Instant::now() < deadline {
             self.keep_alive()?;
-            match notifications.eye_pose(deadline.min(self.refresh)) {
-                Ok(raw) => {
+            match notifications.notification(deadline.min(self.refresh)) {
+                Ok(Notification::Eyes(raw)) => {
                     self.samples += 1;
                     if let Some(pose) = calibrated_pose(calibration, raw) {
                         return Ok(pose);
                     }
                 }
+                Ok(event) => other(event),
                 Err(e) if e.kind() == io::ErrorKind::TimedOut && Instant::now() >= self.refresh => {
                     continue;
                 }
@@ -127,6 +140,26 @@ impl<'a, T: Transport> TrackingSession<'a, T> {
     /// Read the panel temperature between samples while keeping ownership of the camera.
     pub fn temperature(&mut self) -> io::Result<f32> {
         self.control.temperature()
+    }
+
+    /// Read the audio volume (0 to 30) while keeping ownership of the camera.
+    pub fn audio_volume(&mut self) -> io::Result<u8> {
+        self.control.audio_volume()
+    }
+
+    /// Set the audio volume (0 to 30) and check its readback.
+    pub fn set_audio_volume(&mut self, level: u8) -> io::Result<()> {
+        self.control.set_audio_volume(level)
+    }
+
+    /// Read the brightness (0 to 30) while keeping ownership of the camera.
+    pub fn brightness(&mut self) -> io::Result<u8> {
+        self.control.brightness()
+    }
+
+    /// Set the brightness (0 to 30) and check its readback.
+    pub fn set_brightness(&mut self, level: u8) -> io::Result<()> {
+        self.control.set_brightness(level)
     }
 
     /// Eye records consumed by this session, including invalid eye pairs.

@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- `LivePanel::take_events` reports volume button presses while tracking runs, and `TrackingSession::next_pose_with` hands them to lower-level hosts.
+- `LivePanel::levels`, `set_volume` and `set_brightness` read and change the panel's levels while tracking, without waiting on USB.
+- Tracking errors keep their `io::ErrorKind`. An unplugged panel reports `NotConnected`.
+
 ## 0.2.0
 
 - DisplayPort stereo cameras, depth adjustment, a CPU lens model and independent WGSL compositor.
