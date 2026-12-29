@@ -4,6 +4,7 @@
 
 - `LivePanel::take_events` reports volume button presses while tracking runs, and `TrackingSession::next_pose_with` hands them to lower-level hosts.
 - `LivePanel::levels`, `set_volume` and `set_brightness` read and change the panel's levels while tracking, without waiting on USB.
+- `Display::draw_unseen` keeps a scene alive while nobody is in front of the panel, drawn from where the viewer was last. `RenderFrame::tracked` tells the two apart and `LivePanel::resting_frame` gives the view to custom hosts.
 - Tracking errors keep their `io::ErrorKind`. An unplugged panel reports `NotConnected`.
 
 ## 0.2.0

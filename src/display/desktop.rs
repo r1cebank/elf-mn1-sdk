@@ -78,8 +78,11 @@ pub enum Status {
 pub struct RenderFrame<'a> {
     /// Cameras and optical state sampled together.
     pub view: StereoFrame,
-    /// Pose age at render start. Zero for a static viewer.
+    /// Pose age at render start. Zero for a static or resting viewer.
     pub pose_age: std::time::Duration,
+    /// Whether the view follows eyes seen now. False only for the resting
+    /// view of [`Display::draw_unseen`]. True for a static viewer.
+    pub tracked: bool,
     /// Left then right RGBA8 unorm attachments, 1080×2160 each.
     pub eyes: &'a [wgpu::TextureView; 2],
     /// Record any eye-specific render passes here.
@@ -97,6 +100,7 @@ pub struct Display {
     queue: Queue,
     output: StereoOutput,
     guard: f32,
+    unseen: bool,
 }
 
 impl Display {
@@ -150,7 +154,14 @@ impl Display {
             queue: queue.clone(),
             output,
             guard: 0.,
+            unseen: false,
         })
+    }
+    /// Keep drawing while nobody is in front of the panel, from where the
+    /// viewer was last, instead of leaving the last image in place.
+    /// [`Status::Acquiring`] is then not returned. Off by default.
+    pub fn draw_unseen(&mut self, on: bool) {
+        self.unseen = on;
     }
     /// Set the optional optical guard in lens cycles. See [super::Optics::with_guard].
     pub fn set_guard(&mut self, width: f32) -> io::Result<()> {
@@ -202,7 +213,7 @@ impl Display {
                 "output changed, expected physical 3840×2160",
             ));
         }
-        if self.camera.frame()?.is_none() {
+        if self.camera.frame()?.is_none() && !self.unseen {
             return Ok(Status::Acquiring);
         }
         let (image, resize) = match self.surface.get_current_texture() {
@@ -219,18 +230,20 @@ impl Display {
                 ));
             }
         };
-        let (frame, pose_age) = match &self.camera {
+        let (frame, pose_age, tracked) = match &self.camera {
             Viewer::Tracked(live) => match live.timed_frame()? {
-                Some(sample) => sample,
+                Some((view, age)) => (view, age, true),
+                None if self.unseen => (live.resting_frame()?, std::time::Duration::ZERO, false),
                 None => return Ok(Status::Acquiring),
             },
-            Viewer::Fixed(view) => (*view, std::time::Duration::ZERO),
+            Viewer::Fixed(view) => (*view, std::time::Duration::ZERO, true),
         };
         let view = settings.apply(frame)?;
         let mut encoder = self.device.create_command_encoder(&Default::default());
         draw(RenderFrame {
             view,
             pose_age,
+            tracked,
             eyes: self.output.eyes(),
             encoder: &mut encoder,
         });

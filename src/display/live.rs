@@ -1,13 +1,13 @@
 use super::StereoFrame;
 use crate::{
-    Calibration, Link, Notification, TrackingSession,
+    Calibration, Link, Notification, PanelPose, TrackingSession,
     serial::{Ports, Serial, discover},
 };
 use std::{
     collections::VecDeque,
     io,
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, MutexGuard,
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
@@ -48,6 +48,7 @@ enum Order {
 #[derive(Default)]
 struct State {
     frame: Option<(Instant, StereoFrame)>,
+    resting: Option<StereoFrame>,
     error: Option<(io::ErrorKind, String)>,
     motion: Motion,
     filtered: Option<StereoFrame>,
@@ -182,6 +183,11 @@ impl LivePanel {
         let mut events = Link::new(Serial::open(&ports.notifications)?);
         let state = Arc::new(Mutex::new(State {
             levels: Some(levels),
+            resting: Some(StereoFrame::new(
+                &cal,
+                PanelPose::centered(450., 63.),
+                temp,
+            )?),
             ..State::default()
         }));
         let (orders, inbox) = mpsc::channel();
@@ -222,6 +228,7 @@ impl LivePanel {
                                     let mut state = output.lock().unwrap();
                                     state.motion.push(now, frame.optics.0[0][0]);
                                     state.filtered = Some(stabilized);
+                                    state.resting = Some(stabilized);
                                     state.frame = Some((now, frame));
                                 }
                             }
@@ -316,16 +323,7 @@ impl LivePanel {
     }
     /// Snapshot and its age since the host received the pair.
     pub fn timed_frame(&self) -> io::Result<Option<(StereoFrame, Duration)>> {
-        let state = self
-            .state
-            .lock()
-            .map_err(|_| io::Error::other("camera worker failed"))?;
-        if let Some((kind, message)) = &state.error {
-            return Err(io::Error::new(*kind, message.clone()));
-        }
-        if self.worker.as_ref().is_none_or(JoinHandle::is_finished) {
-            return Err(io::Error::other("camera worker exited"));
-        }
+        let state = self.working()?;
         let Some((t, mut frame)) = state.frame else {
             return Ok(None);
         };
@@ -342,6 +340,28 @@ impl LivePanel {
             camera.eye_mm[0] += shift;
         }
         Ok(Some((frame, age)))
+    }
+    /// The view to draw while nobody is seen: where the viewer was last, or
+    /// 450 mm in front of the center before anyone was. Fails as
+    /// [`Self::frame`] does.
+    pub fn resting_frame(&self) -> io::Result<StereoFrame> {
+        self.working()?
+            .resting
+            .ok_or_else(|| io::Error::other("no view of the panel"))
+    }
+    /// The worker's state, or why it no longer works.
+    fn working(&self) -> io::Result<MutexGuard<'_, State>> {
+        let state = self
+            .state
+            .lock()
+            .map_err(|_| io::Error::other("camera worker failed"))?;
+        if let Some((kind, message)) = &state.error {
+            return Err(io::Error::new(*kind, message.clone()));
+        }
+        if self.worker.as_ref().is_none_or(JoinHandle::is_finished) {
+            return Err(io::Error::other("camera worker exited"));
+        }
+        Ok(state)
     }
     /// Stop the camera and join the worker, reporting any shutdown error.
     pub fn stop(mut self) -> io::Result<()> {
