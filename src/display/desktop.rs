@@ -119,6 +119,8 @@ pub struct Display {
     output: StereoOutput,
     guard: f32,
     unseen: bool,
+    /// The window's size as the host tells it, once it does.
+    told: Option<[u32; 2]>,
 }
 
 impl Display {
@@ -173,7 +175,18 @@ impl Display {
             output,
             guard: 0.,
             unseen: false,
+            told: None,
         })
+    }
+    /// Take the window's physical size from the host, instead of asking the
+    /// window before each frame. Needed to draw on another thread than the
+    /// event loop's without waiting for it, which on macOS every question to
+    /// a window does. Call it once with the size at hand before the first
+    /// frame, then for each `Resized` event. From the first call on, frames
+    /// leave out winit's `pre_present_notify` too, which only paces redraws
+    /// that are requested from winit.
+    pub fn resized(&mut self, size: [u32; 2]) {
+        self.told = Some(size);
     }
     /// Keep drawing while nobody is in front of the panel, from where the
     /// viewer was last, instead of leaving the last image in place.
@@ -222,11 +235,14 @@ impl Display {
     ) -> io::Result<Status> {
         settings.validate()?;
         use CurrentSurfaceTexture::*;
-        let size = self.window.inner_size();
-        if size.width == 0 || size.height == 0 {
+        let size = self.told.unwrap_or_else(|| {
+            let size = self.window.inner_size();
+            [size.width, size.height]
+        });
+        if size.contains(&0) {
             return Ok(Status::Retry);
         }
-        if [size.width, size.height] != OUTPUT {
+        if size != OUTPUT {
             return Err(io::Error::other(
                 "output changed, expected physical 3840×2160",
             ));
@@ -268,7 +284,9 @@ impl Display {
         self.output
             .encode(&self.queue, &mut encoder, &image.texture, view.optics)?;
         self.queue.submit([encoder.finish()]);
-        self.window.pre_present_notify();
+        if self.told.is_none() {
+            self.window.pre_present_notify();
+        }
         self.queue.present(image);
         if resize {
             self.surface.configure(&self.device, &self.config);
