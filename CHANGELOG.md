@@ -6,6 +6,7 @@
 - `LivePanel::levels`, `set_volume` and `set_brightness` read and change the panel's levels while tracking, without waiting on USB.
 - `Display::draw_unseen` keeps a scene alive while nobody is in front of the panel, drawn from where the viewer was last. `RenderFrame::tracked` tells the two apart and `LivePanel::resting_frame` gives the view to custom hosts.
 - Tracking errors keep their `io::ErrorKind`. An unplugged panel reports `NotConnected`.
+- `desktop::select` finds the Sony by name on macOS, where winit reports only a model number. `desktop::name` gives any monitor's name.
 
 ## 0.2.0
 

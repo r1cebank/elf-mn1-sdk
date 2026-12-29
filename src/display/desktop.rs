@@ -15,7 +15,7 @@ pub fn select(event_loop: &ActiveEventLoop, index: Option<usize>) -> io::Result<
             if let Some(requested) = index {
                 return *i == requested;
             }
-            let name = m.name().unwrap_or_default().to_ascii_lowercase();
+            let name = name(m).unwrap_or_default().to_ascii_lowercase();
             ["sr display mn", "elf-mn1"]
                 .iter()
                 .any(|s| name.contains(s))
@@ -37,6 +37,24 @@ pub fn select(event_loop: &ActiveEventLoop, index: Option<usize>) -> io::Result<
         ));
     }
     Ok(screen)
+}
+
+/// The monitor's own name. On macOS winit gives only its model number, so ask
+/// AppKit, which has the name from the monitor's EDID.
+pub fn name(monitor: &MonitorHandle) -> Option<String> {
+    #[cfg(target_os = "macos")]
+    {
+        use objc2::{MainThreadMarker, rc::Retained};
+        use objc2_app_kit::NSScreen;
+        use winit::platform::macos::MonitorHandleExtMacOS;
+        let wanted = monitor.ns_screen()?;
+        NSScreen::screens(MainThreadMarker::new()?)
+            .iter()
+            .find(|screen| std::ptr::eq(Retained::as_ptr(screen).cast(), wanted))
+            .map(|screen| screen.localizedName().to_string())
+    }
+    #[cfg(not(target_os = "macos"))]
+    monitor.name()
 }
 
 /// Open a borderless output without changing the desktop mode or starting USB.
