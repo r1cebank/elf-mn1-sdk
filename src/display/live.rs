@@ -460,6 +460,31 @@ fn volume_presses_are_kept_in_order_and_bounded() {
 }
 
 #[test]
+fn presses_on_a_real_panel_reach_the_host() {
+    // What an ELF-MN1 sent for a press of each button: 26, 27, then 27 again.
+    let received = [
+        [0x59, 0x08, 0x01, 0x02, 0x3f, 0x01, 0x02, 0x01, 0x1a, 0x68],
+        [0x59, 0x08, 0x01, 0x02, 0x3f, 0x01, 0x02, 0x00, 0x1b, 0x68],
+        [0x59, 0x08, 0x01, 0x02, 0x3f, 0x01, 0x02, 0x01, 0x1b, 0x69],
+    ]
+    .concat();
+    let mut decoder = crate::protocol::Decoder::default();
+    let mut state = State::default();
+    // Serial reads end anywhere, also inside a packet.
+    for part in received.chunks(7) {
+        decoder.push(part);
+        while let Some(frame) = decoder.next_frame() {
+            state.notice(Notification::from_frame(&frame).unwrap());
+        }
+    }
+    let events: Vec<_> = state.events.into();
+    assert_eq!(
+        events,
+        [26, 27, 27].map(|level| PanelEvent::VolumeButton { level })
+    );
+}
+
+#[test]
 fn a_missing_port_reads_as_disconnected() {
     let error = io::Error::new(io::ErrorKind::BrokenPipe, "gone");
     assert_eq!(name_failure(&error, true).0, io::ErrorKind::BrokenPipe);
