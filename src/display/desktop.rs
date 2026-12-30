@@ -188,6 +188,20 @@ impl Display {
     pub fn resized(&mut self, size: [u32; 2]) {
         self.told = Some(size);
     }
+    /// How many frames may be on their way to the panel, 1 or 2. With 1, the
+    /// default, eyes are sampled as late as they can be, but a frame that
+    /// takes longer than one refresh, from sampling the eyes to the end of its
+    /// GPU work, costs two. With 2 the next frame starts meanwhile. That keeps
+    /// the rate up while other programs use the GPU or the processor too, but
+    /// can put the image one refresh further behind the viewer's eyes, and
+    /// takes 33 MB more memory.
+    pub fn set_queued(&mut self, frames: u32) {
+        let frames = frames.clamp(1, 2);
+        if frames != self.config.desired_maximum_frame_latency {
+            self.config.desired_maximum_frame_latency = frames;
+            self.surface.configure(&self.device, &self.config);
+        }
+    }
     /// Keep drawing while nobody is in front of the panel, from where the
     /// viewer was last, instead of leaving the last image in place.
     /// [`Status::Acquiring`] is then not returned. Off by default.

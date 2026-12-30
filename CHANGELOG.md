@@ -6,6 +6,7 @@
 - `LivePanel::levels`, `set_volume` and `set_brightness` read and change the panel's levels while tracking, without waiting on USB.
 - `Display::draw_unseen` keeps a scene alive while nobody is in front of the panel, drawn from where the viewer was last. `RenderFrame::tracked` tells the two apart and `LivePanel::resting_frame` gives the view to custom hosts.
 - `Display::resized` takes the window's size from the host, so that a host can draw on another thread than its event loop's without waiting for it.
+- `Display::set_queued` lets a second frame wait for the panel, which keeps the rate up while other programs are busy, for up to one refresh more delay.
 - `LivePanel` takes over a camera that a crashed program left running, instead of failing with "camera is not idle" until the panel is unplugged. `TrackingSession::take_over` does the same for hosts with an exclusive control link; `start` still leaves a running camera alone.
 - Tracking errors keep their `io::ErrorKind`. An unplugged panel reports `NotConnected`.
 - `desktop::select` finds the Sony by name on macOS, where winit reports only a model number. `desktop::name` gives any monitor's name.
