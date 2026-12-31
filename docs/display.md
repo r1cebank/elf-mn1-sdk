@@ -94,6 +94,8 @@ let status = sony.render(0.8, |frame| {
 
 The callback gets RGBA8 unorm attachments. The SDK submits the encoder, composites and presents. `draw_eye` is your scene renderer. Renderers submitting their own eye work must submit to the same queue before the callback returns. The [cubes app](https://github.com/r1cebank/elf-mn1-sdk/tree/main/examples/cubes) shows a complete winit lifecycle.
 
+With a depth of 0 both cameras are the same and `RenderFrame::mono` is set. Draw only the left eye then: it is shown to both, for half the work. That suits a scene kept alive with `Display::draw_unseen` while nobody is in front of the panel. Ease the depth toward 0 and back over some frames, so that nobody sees it jump.
+
 ### Keep existing eye textures
 
 If your renderer already owns two sampleable SDR targets and a presentation surface, create a pass once with `StereoOutput::from_textures(&device, surface_format, [&left, &right])?`. Render cameras from the same `StereoFrame` used for composition. Append `pass.encode(&queue, &mut encoder, &surface_image.texture, frame.optics)?`, submit once and present. The pass accepts single-sample BGRA8/RGBA8 unorm textures. The entire input UV range maps to each portrait view, so render a 1:2 projection or resolve your viewport into a portrait texture first. Only the final 3840×2160 output must be pixel exact. Recreate the pass when replacing the source textures.

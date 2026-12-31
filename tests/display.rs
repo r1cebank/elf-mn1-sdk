@@ -135,7 +135,7 @@ fn compare_gpu_to_cpu() {
         usage: BufferUsages::MAP_READ | BufferUsages::COPY_DST,
         mapped_at_creation: false,
     });
-    for guard in [0., 0.045] {
+    for (guard, mono) in [(0., false), (0.045, false), (0.045, true)] {
         let mut enc = device.create_command_encoder(&Default::default());
         for (view, color) in stereo.eyes().iter().zip([Color::WHITE, Color::BLACK]) {
             let _pass = enc.begin_render_pass(&RenderPassDescriptor {
@@ -152,7 +152,14 @@ fn compare_gpu_to_cpu() {
             });
         }
         let opt = fixture().optics.with_guard(guard).unwrap();
-        stereo.encode(&queue, &mut enc, &target, opt).unwrap();
+        // Mono shows the left picture to both eyes, whatever the right one is.
+        let right = if mono {
+            stereo.encode_mono(&queue, &mut enc, &target, opt).unwrap();
+            [1.; 3]
+        } else {
+            stereo.encode(&queue, &mut enc, &target, opt).unwrap();
+            [0.; 3]
+        };
         enc.copy_texture_to_buffer(
             target.as_image_copy(),
             TexelCopyBufferInfo {
@@ -173,7 +180,7 @@ fn compare_gpu_to_cpu() {
             for x in (0..w).step_by(7) {
                 let at = ((y * w + x) * 4) as usize;
                 assert_eq!(pixels[at + 3], 255);
-                for (i, f) in opt.composite(x, y, [1.; 3], [0.; 3]).iter().enumerate() {
+                for (i, f) in opt.composite(x, y, [1.; 3], right).iter().enumerate() {
                     assert!(
                         (pixels[at + i] as f32 - f * 255.).abs() < 2.,
                         "pixel {x},{y}, channel {i}"

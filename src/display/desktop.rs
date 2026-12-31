@@ -101,6 +101,9 @@ pub struct RenderFrame<'a> {
     /// Whether the view follows eyes seen now. False only for the resting
     /// view of [`Display::draw_unseen`]. True for a static viewer.
     pub tracked: bool,
+    /// Both eyes see the same, as with a depth of 0. The left attachment is
+    /// shown to both then, so the right one need not be drawn.
+    pub mono: bool,
     /// Left then right RGBA8 unorm attachments, 1080×2160 each.
     pub eyes: &'a [wgpu::TextureView; 2],
     /// Record any eye-specific render passes here.
@@ -287,16 +290,23 @@ impl Display {
             Viewer::Fixed(view) => (*view, std::time::Duration::ZERO, true),
         };
         let view = settings.apply(frame)?;
+        let [left, right] = view.cameras;
+        let mono = left.eye_mm == right.eye_mm;
         let mut encoder = self.device.create_command_encoder(&Default::default());
         draw(RenderFrame {
             view,
             pose_age,
             tracked,
+            mono,
             eyes: self.output.eyes(),
             encoder: &mut encoder,
         });
-        self.output
-            .encode(&self.queue, &mut encoder, &image.texture, view.optics)?;
+        let (queue, target) = (&self.queue, &image.texture);
+        if mono {
+            (self.output).encode_mono(queue, &mut encoder, target, view.optics)?;
+        } else {
+            (self.output).encode(queue, &mut encoder, target, view.optics)?;
+        }
         self.queue.submit([encoder.finish()]);
         if self.told.is_none() {
             self.window.pre_present_notify();

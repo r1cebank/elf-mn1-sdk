@@ -13,6 +13,8 @@ pub struct StereoOutput {
     config: Buffer,
     pipeline: RenderPipeline,
     inputs: BindGroup,
+    /// The left picture in place of both.
+    mono: BindGroup,
     format: TextureFormat,
 }
 impl StereoOutput {
@@ -99,33 +101,38 @@ impl StereoOutput {
             mag_filter: FilterMode::Linear,
             ..Default::default()
         });
-        let inputs = device.create_bind_group(&BindGroupDescriptor {
-            label: Some("stereo inputs"),
-            layout: &pipeline.get_bind_group_layout(0),
-            entries: &[
-                BindGroupEntry {
-                    binding: 0,
-                    resource: config.as_entire_binding(),
-                },
-                BindGroupEntry {
-                    binding: 1,
-                    resource: BindingResource::TextureView(&views[0]),
-                },
-                BindGroupEntry {
-                    binding: 2,
-                    resource: BindingResource::TextureView(&views[1]),
-                },
-                BindGroupEntry {
-                    binding: 3,
-                    resource: BindingResource::Sampler(&clamp),
-                },
-            ],
-        });
+        let bind = |label, left, right| {
+            device.create_bind_group(&BindGroupDescriptor {
+                label: Some(label),
+                layout: &pipeline.get_bind_group_layout(0),
+                entries: &[
+                    BindGroupEntry {
+                        binding: 0,
+                        resource: config.as_entire_binding(),
+                    },
+                    BindGroupEntry {
+                        binding: 1,
+                        resource: BindingResource::TextureView(left),
+                    },
+                    BindGroupEntry {
+                        binding: 2,
+                        resource: BindingResource::TextureView(right),
+                    },
+                    BindGroupEntry {
+                        binding: 3,
+                        resource: BindingResource::Sampler(&clamp),
+                    },
+                ],
+            })
+        };
+        let inputs = bind("stereo inputs", &views[0], &views[1]);
+        let mono = bind("mono inputs", &views[0], &views[0]);
         Ok(Self {
             views,
             config,
             pipeline,
             inputs,
+            mono,
             format,
         })
     }
@@ -142,6 +149,29 @@ impl StereoOutput {
         encoder: &mut CommandEncoder,
         target: &Texture,
         optics: Optics,
+    ) -> io::Result<()> {
+        self.compose(queue, encoder, target, optics, &self.inputs)
+    }
+
+    /// Like [Self::encode], but show the left attachment to both eyes. What is
+    /// in the right one doesn't matter, so only the left needs drawing.
+    pub fn encode_mono(
+        &self,
+        queue: &Queue,
+        encoder: &mut CommandEncoder,
+        target: &Texture,
+        optics: Optics,
+    ) -> io::Result<()> {
+        self.compose(queue, encoder, target, optics, &self.mono)
+    }
+
+    fn compose(
+        &self,
+        queue: &Queue,
+        encoder: &mut CommandEncoder,
+        target: &Texture,
+        optics: Optics,
+        inputs: &BindGroup,
     ) -> io::Result<()> {
         if [target.width(), target.height()] != OUTPUT
             || target.format() != self.format
@@ -182,7 +212,7 @@ impl StereoOutput {
         });
         pass.set_scissor_rect(LEFT, 0, PORTRAIT[0], PORTRAIT[1]);
         pass.set_pipeline(&self.pipeline);
-        pass.set_bind_group(0, &self.inputs, &[]);
+        pass.set_bind_group(0, inputs, &[]);
         pass.draw(0..3, 0..1);
         Ok(())
     }
